@@ -2,12 +2,12 @@
 #include "rv/isa/decoder.hpp"
 
 namespace {
-    constexpr uint32_t ENCODED_ADD_X3_X1_X2 = 0x002081b3; // add x3, x1, x2
-    constexpr uint32_t ENCODED_SUB_X3_X1_X2 = 0x402081b3; // sub x3, x1, x2
+    constexpr uint32_t ENCODED_ADD_X3_X1_X2 = 0x002081b3;   // add x3, x1, x2
+    constexpr uint32_t ENCODED_SUB_X3_X1_X2 = 0x402081b3;   // sub x3, x1, x2
 
-    constexpr uint32_t ENCODED_ADDI_X1_X0_5 = 0x00500093; // addi x1, x0, 5
+    constexpr uint32_t ENCODED_ADDI_X1_X0_5 = 0x00500093;    // addi x1, x0, 5
     constexpr uint32_t ENCODED_ADDI_X1_X0_NEG1 = 0xfff00093; // addi x1, x0, -1
-    constexpr uint32_t ENCODED_SLLI_X2_X1_3 = 0x00309113; // slli x2, x1, 3
+    constexpr uint32_t ENCODED_SLLI_X2_X1_3 = 0x00309113;    // slli x2, x1, 3
 
     constexpr uint32_t ENCODED_SW_X5_OFFSET8_X6 = 0x00532423; // sw x5, 8(x6)
 
@@ -18,6 +18,10 @@ namespace {
     constexpr uint32_t ENCODED_JAL_X1_OFFSET16 = 0x010000ef; // jal x1, +16
 
     constexpr uint32_t ENCODED_ILLEGAL_INSTR = 0xFFFFFFFF;
+
+    constexpr uint32_t ENCODED_SW_X5_NEG8_X6 = 0xfe532c23;  // sw x5, -8(x6)
+    constexpr uint32_t ENCODED_BNE_X1_X2_NEG4 = 0xfe209ee3; // bne x1, x2, -4
+    constexpr uint32_t ENCODED_JAL_X1_NEG4 = 0xffdff0ef;    // jal x1, -4
 }
 
 using namespace rv::isa;
@@ -99,4 +103,22 @@ TEST(DecoderTest, JTypeInstructions) {
 TEST(DecoderTest, IllegalInstruction) {
     auto decoded_instr = Decoder::decode(ENCODED_ILLEGAL_INSTR);
     EXPECT_EQ(decoded_instr.op, Op::ILLEGAL);
+}
+
+TEST(DecoderTest, STypeSignExtendsNegativeImmediate) {
+    auto d = Decoder::decode(ENCODED_SW_X5_NEG8_X6);
+    EXPECT_EQ(d.op, Op::SW);
+    EXPECT_EQ(d.imm, -8);
+}
+
+TEST(DecoderTest, BTypeSignExtendsNegativeImmediate) {
+    auto d = Decoder::decode(ENCODED_BNE_X1_X2_NEG4);
+    EXPECT_EQ(d.op, Op::BNE);
+    EXPECT_EQ(d.imm, -4);
+}
+
+TEST(DecoderTest, JTypeSignExtendsNegativeImmediate) {
+    auto d = Decoder::decode(ENCODED_JAL_X1_NEG4);
+    EXPECT_EQ(d.op, Op::JAL);
+    EXPECT_EQ(d.imm, -4);
 }

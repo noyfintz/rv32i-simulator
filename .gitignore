@@ -2,7 +2,7 @@
 build/
 bin/
 lib/
-cmake-build-*/
+/cmake-build-*/
 
 # IDEs
 .idea/
