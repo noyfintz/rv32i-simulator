@@ -13,7 +13,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(test_decoder unit/isa/test_decoder.cpp)
 
-target_link_libraries(test_decoder PRIVATE rv_core gtest_main)
+target_link_libraries(test_decoder PRIVATE rv_core rv_warnings gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(test_decoder)
