@@ -11,9 +11,14 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-add_executable(test_decoder unit/isa/test_decoder.cpp)
-
-target_link_libraries(test_decoder PRIVATE rv_core rv_warnings gtest_main)
-
 include(GoogleTest)
-gtest_discover_tests(test_decoder)
+
+# Adds a GoogleTest executable linked against the core library and registers
+# each of its test cases with CTest.
+function(rv_add_test test_name source_file)
+    add_executable(${test_name} ${source_file})
+    target_link_libraries(${test_name} PRIVATE rv_core rv_warnings gtest_main)
+    gtest_discover_tests(${test_name})
+endfunction()
+
+rv_add_test(test_decoder unit/isa/test_decoder.cpp)
