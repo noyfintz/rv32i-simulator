@@ -22,3 +22,4 @@ function(rv_add_test test_name source_file)
 endfunction()
 
 rv_add_test(test_decoder unit/isa/test_decoder.cpp)
+rv_add_test(test_register_file unit/arch/test_register_file.cpp)
