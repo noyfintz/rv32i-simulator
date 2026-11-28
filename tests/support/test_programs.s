@@ -206,3 +206,8 @@ add   x4, x4, x3
 addi  x1, x1, -1
 bne   x1, x0, -12
 ebreak
+
+# LOAD_THEN_STORE_TO_LOADED_ADDRESS
+lw    x1, 256(x0)
+sw    x2, 0(x1)
+ebreak

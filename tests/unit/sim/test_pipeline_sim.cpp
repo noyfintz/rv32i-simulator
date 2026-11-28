@@ -812,6 +812,21 @@ TEST(PipelineSimTest, LoadToStoreDataStallsOneCycle) {
     EXPECT_EQ(sim.counters().cycles, 2u + 5u + 1u);
 }
 
+TEST(PipelineSimTest, LoadToStoreAddressStallsOneCycle) {
+    // A stale x1 (0) would store over the program at address 0.
+    Memory memory;
+    load_program(memory, LOAD_THEN_STORE_TO_LOADED_ADDRESS);
+    memory.store32(0x100, 0x200);
+    PipelineSim sim(memory);
+    const uint32_t stored_value = sim.registers().read(SP);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(memory.load32(0x200), stored_value);
+    EXPECT_EQ(memory.load32(0), LW_X1_256_X0);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u + 1u);
+}
+
 TEST(PipelineSimTest, LoadToBranchStallsOneCycle) {
     // x1 = 7 makes the branch not taken; a stale x1 = 0 would take it.
     Memory memory;

@@ -61,6 +61,7 @@ namespace rv::test::programs {
     constexpr uint32_t LW_X3_256_X0 = 0x10002183;     // lw x3, 256(x0)
     constexpr uint32_t ADD_X4_X4_X3 = 0x00320233;     // add x4, x4, x3
     constexpr uint32_t BNE_X1_X0_NEG12 = 0xfe009ae3;  // bne x1, x0, -12
+    constexpr uint32_t SW_X2_0_X1 = 0x0020a023;       // sw x2, 0(x1)
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -173,4 +174,8 @@ namespace rv::test::programs {
     inline const std::vector<uint32_t> LOAD_USE_LOOP = {ADDI_X1_X0_3,    LW_X3_256_X0,
                                                         ADD_X4_X4_X3,    ADDI_X1_X1_NEG1,
                                                         BNE_X1_X0_NEG12, EBREAK};
+
+    // Memory at 0x100 holds the store address; the data is sp.
+    inline const std::vector<uint32_t> LOAD_THEN_STORE_TO_LOADED_ADDRESS = {LW_X1_256_X0,
+                                                                            SW_X2_0_X1, EBREAK};
 }
