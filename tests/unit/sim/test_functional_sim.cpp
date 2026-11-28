@@ -54,15 +54,26 @@ namespace {
     constexpr uint32_t ENCODED_SW_X1_0_X5 = 0x0012a023;       // sw x1, 0(x5)
     constexpr uint32_t ENCODED_JAL_X0_OFFSET64 = 0x0400006f;  // jal x0, 64
 
+    constexpr uint32_t ENCODED_ADDI_X1_X0_NEG2 = 0xffe00093;  // addi x1, x0, -2
+    constexpr uint32_t ENCODED_ADDI_X6_X0_0x7FF = 0x7ff00313; // addi x6, x0, 0x7ff
+    constexpr uint32_t ENCODED_SH_X1_0_X5 = 0x00129023;       // sh x1, 0(x5)
+    constexpr uint32_t ENCODED_SH_X6_2_X5 = 0x00629123;       // sh x6, 2(x5)
+    constexpr uint32_t ENCODED_LH_X2_0_X5 = 0x00029103;       // lh x2, 0(x5)
+    constexpr uint32_t ENCODED_LHU_X3_0_X5 = 0x0002d183;      // lhu x3, 0(x5)
+    constexpr uint32_t ENCODED_LH_X4_2_X5 = 0x00229203;       // lh x4, 2(x5)
+
+    constexpr uint32_t ENCODED_AUIPC_X7_0 = 0x00000397;       // auipc x7, 0
+
     constexpr uint32_t ENCODED_JAL_X0_0 = 0x0000006f;         // jal x0, 0
     constexpr uint32_t ENCODED_ALL_ONES = 0xffffffff;
 
     constexpr uint32_t SP = 2;
     constexpr uint32_t A0 = 10;
 
-    // Writes instruction words at consecutive addresses starting at 0.
-    void load_program(Memory& memory, std::initializer_list<uint32_t> program) {
-        uint32_t address = 0;
+    // Writes instruction words at consecutive addresses from start_address.
+    void load_program(Memory& memory, std::initializer_list<uint32_t> program,
+                      const uint32_t start_address = 0) {
+        uint32_t address = start_address;
         for (const uint32_t word : program) {
             memory.store32(address, word);
             address += 4;
@@ -152,6 +163,38 @@ TEST(FunctionalSimTest, LoadsAndStoresGoThroughMemoryWithLoadExtension) {
     EXPECT_EQ(memory.load8(0x100), 0x80u);
     EXPECT_EQ(memory.load32(0x104), 0xFFFFFF80u);
     EXPECT_EQ(sim.instructions_retired(), 7u);
+}
+
+TEST(FunctionalSimTest, HalfwordAccessesStoreLowBitsAndExtendOnLoad) {
+    // x5 = 0x100. Halfwords 0xFFFE (sign bit set) and 0x07FF (clear) side by side
+    // also check that SH writes only its own two bytes.
+    Memory memory;
+    load_program(memory, {ENCODED_ADDI_X5_X0_0x100, ENCODED_ADDI_X1_X0_NEG2,
+                          ENCODED_ADDI_X6_X0_0x7FF, ENCODED_SH_X1_0_X5, ENCODED_SH_X6_2_X5,
+                          ENCODED_LH_X2_0_X5, ENCODED_LHU_X3_0_X5, ENCODED_LH_X4_2_X5,
+                          ENCODED_EBREAK});
+    FunctionalSim sim(memory);
+
+    EXPECT_EQ(sim.run().reason, StopReason::Breakpoint);
+    EXPECT_EQ(memory.load32(0x100), 0x07FFFFFEu);
+    EXPECT_EQ(sim.registers().read(2), 0xFFFFFFFEu);
+    EXPECT_EQ(sim.registers().read(3), 0x0000FFFEu);
+    EXPECT_EQ(sim.registers().read(4), 0x000007FFu);
+    EXPECT_EQ(sim.instructions_retired(), 8u);
+}
+
+TEST(FunctionalSimTest, ExecutesFromANonZeroEntryPc) {
+    Memory memory;
+    load_program(memory, {ENCODED_ADDI_X1_X0_5, ENCODED_AUIPC_X7_0, ENCODED_EBREAK}, 0x200);
+    FunctionalSim sim(memory, 0x200);
+
+    const StopInfo stop = sim.run();
+    EXPECT_EQ(stop.reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop.pc, 0x208u);
+    EXPECT_EQ(sim.pc(), 0x208u);
+    EXPECT_EQ(sim.registers().read(1), 5u);
+    EXPECT_EQ(sim.registers().read(7), 0x204u);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
 }
 
 TEST(FunctionalSimTest, WriteToX0IsDiscardedButRetires) {

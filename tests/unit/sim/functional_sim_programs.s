@@ -57,5 +57,17 @@ addi  x5, x0, 0x101
 sw    x1, 0(x5)
 jal   x0, 64
 
+# Halfword store, then load back with sign and zero extension
+addi  x1, x0, -2
+addi  x6, x0, 0x7ff
+sh    x1, 0(x5)
+sh    x6, 2(x5)
+lh    x2, 0(x5)
+lhu   x3, 0(x5)
+lh    x4, 2(x5)
+
+# PC-relative result from a non-zero entry PC
+auipc x7, 0
+
 # Infinite loop
 jal   x0, 0
