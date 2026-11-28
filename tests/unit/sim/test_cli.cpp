@@ -23,6 +23,8 @@ namespace {
     constexpr uint32_t ENCODED_ECALL = 0x00000073;             // ecall
     constexpr uint32_t ENCODED_JAL_X0_0 = 0x0000006f;          // jal x0, 0
     constexpr uint32_t ENCODED_EBREAK = 0x00100073;            // ebreak
+    constexpr uint32_t ENCODED_ADDI_X10_X0_21 = 0x01500513;    // addi x10, x0, 21
+    constexpr uint32_t ENCODED_ADD_X10_X10_X10 = 0x00a50533;   // add x10, x10, x10
     constexpr uint32_t ENCODED_ALL_ONES = 0xffffffff;
 
     // Writes instruction words little-endian to file.
@@ -223,4 +225,28 @@ TEST(CliTest, FunctionalModeDoesNotReportCycles) {
     const CliRun result = run({"--mode", "functional", program.path()});
     EXPECT_EQ(result.status, 42);
     EXPECT_FALSE(contains(result.err, "cycles")) << result.err;
+}
+
+TEST(CliTest, NoForwardingIsAPipelineOption) {
+    EXPECT_TRUE(parse_cli({"--mode", "pipeline", "p.bin"}).forwarding);
+    EXPECT_FALSE(parse_cli({"--mode", "pipeline", "--no-forwarding", "p.bin"}).forwarding);
+    const auto functional = capture_usage_error({"--no-forwarding", "p.bin"});
+    ASSERT_TRUE(functional.has_value());
+    EXPECT_TRUE(contains(functional->what(), "--mode pipeline")) << functional->what();
+}
+
+TEST(CliTest, NoForwardingReproducesTheInterlockBaseline) {
+    // The add depends on the addi directly ahead: forwarded, or two stall cycles.
+    const TempFile program;
+    write_program(program, {ENCODED_ADDI_X10_X0_21, ENCODED_ADD_X10_X10_X10,
+                            ENCODED_ADDI_X17_X0_93, ENCODED_ECALL});
+    const CliRun forwarded = run({"--mode", "pipeline", program.path()});
+    EXPECT_EQ(forwarded.status, 42);
+    EXPECT_TRUE(contains(forwarded.err, "3 instructions retired; 8 cycles, CPI 2.67"))
+        << forwarded.err;
+
+    const CliRun baseline = run({"--mode", "pipeline", "--no-forwarding", program.path()});
+    EXPECT_EQ(baseline.status, 42);
+    EXPECT_TRUE(contains(baseline.err, "3 instructions retired; 10 cycles, CPI 3.33"))
+        << baseline.err;
 }

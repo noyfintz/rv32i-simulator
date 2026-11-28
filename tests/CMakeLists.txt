@@ -47,3 +47,6 @@ add_test(NAME cli_runs_sum_loop COMMAND rv32i_simulator "${RV_BENCHMARK_DIR}/sum
 add_test(NAME cli_runs_sum_loop_in_pipeline_mode
          COMMAND rv32i_simulator --mode pipeline "${RV_BENCHMARK_DIR}/sum_loop.bin")
 set_tests_properties(cli_runs_sum_loop_in_pipeline_mode PROPERTIES TIMEOUT 60)
+add_test(NAME cli_runs_sum_loop_without_forwarding
+         COMMAND rv32i_simulator --mode pipeline --no-forwarding "${RV_BENCHMARK_DIR}/sum_loop.bin")
+set_tests_properties(cli_runs_sum_loop_without_forwarding PROPERTIES TIMEOUT 60)
