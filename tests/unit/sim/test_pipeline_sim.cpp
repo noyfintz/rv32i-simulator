@@ -34,30 +34,70 @@ namespace {
         return std::nullopt;
     }
 
+    void expect_same_fault(const std::optional<rv::mem::MemoryFault>& left,
+                           const std::optional<rv::mem::MemoryFault>& right) {
+        ASSERT_EQ(left.has_value(), right.has_value());
+        if (left) {
+            EXPECT_EQ(left->address(), right->address());
+            EXPECT_EQ(left->size(), right->size());
+            EXPECT_EQ(left->access(), right->access());
+            EXPECT_EQ(left->reason(), right->reason());
+        }
+    }
+
+    void expect_same_instr(const rv::isa::DecodedInstr& left, const rv::isa::DecodedInstr& right) {
+        EXPECT_EQ(left.raw, right.raw);
+        EXPECT_EQ(left.pc, right.pc);
+        EXPECT_EQ(left.op, right.op);
+        EXPECT_EQ(left.fmt, right.fmt);
+        EXPECT_EQ(left.rd, right.rd);
+        EXPECT_EQ(left.rs1, right.rs1);
+        EXPECT_EQ(left.rs2, right.rs2);
+        EXPECT_EQ(left.imm, right.imm);
+    }
+
+    void expect_same_result(const rv::arch::ExecResult& left, const rv::arch::ExecResult& right) {
+        EXPECT_EQ(left.writes_rd, right.writes_rd);
+        EXPECT_EQ(left.rd_value, right.rd_value);
+        EXPECT_EQ(left.memory.kind, right.memory.kind);
+        EXPECT_EQ(left.memory.width, right.memory.width);
+        EXPECT_EQ(left.memory.sign_extend, right.memory.sign_extend);
+        EXPECT_EQ(left.memory.address, right.memory.address);
+        EXPECT_EQ(left.memory.store_value, right.memory.store_value);
+        EXPECT_EQ(left.next_pc, right.next_pc);
+        EXPECT_EQ(left.branch_taken, right.branch_taken);
+        EXPECT_EQ(left.trap, right.trap);
+    }
+
+    // Compares every field of every pipeline register, plus fetch_pc and
+    // fetch_suspended.
     void expect_same_latches(const PipelineSim& a, const PipelineSim& b) {
         const rv::timing::PipelineState& left = a.state();
         const rv::timing::PipelineState& right = b.state();
         EXPECT_EQ(left.fetch_pc, right.fetch_pc);
+        EXPECT_EQ(left.fetch_suspended, right.fetch_suspended);
+
         EXPECT_EQ(left.if_id.valid, right.if_id.valid);
         EXPECT_EQ(left.if_id.pc, right.if_id.pc);
         EXPECT_EQ(left.if_id.raw, right.if_id.raw);
+        expect_same_fault(left.if_id.fetch_fault, right.if_id.fetch_fault);
+
         EXPECT_EQ(left.id_ex.valid, right.id_ex.valid);
-        EXPECT_EQ(left.id_ex.instr.pc, right.id_ex.instr.pc);
+        expect_same_instr(left.id_ex.instr, right.id_ex.instr);
         EXPECT_EQ(left.id_ex.rs1_value, right.id_ex.rs1_value);
         EXPECT_EQ(left.id_ex.rs2_value, right.id_ex.rs2_value);
+        expect_same_fault(left.id_ex.fetch_fault, right.id_ex.fetch_fault);
+
         EXPECT_EQ(left.ex_mem.valid, right.ex_mem.valid);
-        EXPECT_EQ(left.ex_mem.instr.pc, right.ex_mem.instr.pc);
-        EXPECT_EQ(left.ex_mem.result.rd_value, right.ex_mem.result.rd_value);
-        EXPECT_EQ(left.ex_mem.result.next_pc, right.ex_mem.result.next_pc);
+        expect_same_instr(left.ex_mem.instr, right.ex_mem.instr);
+        expect_same_result(left.ex_mem.result, right.ex_mem.result);
+        expect_same_fault(left.ex_mem.fetch_fault, right.ex_mem.fetch_fault);
+
         EXPECT_EQ(left.mem_wb.valid, right.mem_wb.valid);
-        EXPECT_EQ(left.mem_wb.instr.pc, right.mem_wb.instr.pc);
-        EXPECT_EQ(left.mem_wb.result.rd_value, right.mem_wb.result.rd_value);
-        EXPECT_EQ(left.fetch_suspended, right.fetch_suspended);
-        EXPECT_EQ(left.if_id.fetch_fault.has_value(), right.if_id.fetch_fault.has_value());
-        EXPECT_EQ(left.id_ex.fetch_fault.has_value(), right.id_ex.fetch_fault.has_value());
-        EXPECT_EQ(left.ex_mem.fetch_fault.has_value(), right.ex_mem.fetch_fault.has_value());
-        EXPECT_EQ(left.mem_wb.fetch_fault.has_value(), right.mem_wb.fetch_fault.has_value());
-        EXPECT_EQ(left.mem_wb.load_fault.has_value(), right.mem_wb.load_fault.has_value());
+        expect_same_instr(left.mem_wb.instr, right.mem_wb.instr);
+        expect_same_result(left.mem_wb.result, right.mem_wb.result);
+        expect_same_fault(left.mem_wb.fetch_fault, right.mem_wb.fetch_fault);
+        expect_same_fault(left.mem_wb.load_fault, right.mem_wb.load_fault);
     }
 
     void expect_same_architectural_state(const PipelineSim& a, const Memory& memory_a,
