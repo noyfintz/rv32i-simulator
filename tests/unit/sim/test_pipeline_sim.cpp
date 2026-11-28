@@ -286,3 +286,75 @@ TEST(PipelineSimTest, SameRetirementBoundaryGivesIdenticalPipelineState) {
     expect_same_architectural_state(split, split_memory, direct, direct_memory);
     expect_same_latches(split, direct);
 }
+
+// --- Register-dependency interlock ------------------------------------------------
+// Without forwarding, a consumer waits in ID until its producer is in WB (WB
+// writes before ID reads): two stall cycles behind an adjacent producer.
+
+TEST(PipelineSimTest, AdjacentDependencyStallsTwoCycles) {
+    Memory memory;
+    load_program(memory, DEPENDENT_PAIR);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 9);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.registers().read(2), 10u);
+    EXPECT_EQ(sim.counters().stall_cycles, 2u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u + 2u);
+}
+
+TEST(PipelineSimTest, DependencyOneInstructionApartStallsOneCycle) {
+    Memory memory;
+    load_program(memory, CONSUMER_TWO_BEHIND_PRODUCER);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+    EXPECT_EQ(sim.registers().read(2), 10u);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u + 1u);
+}
+
+TEST(PipelineSimTest, StoreDataOperandWaitsForItsProducer) {
+    Memory memory;
+    load_program(memory, STORE_DATA_DEPENDENCY);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+    EXPECT_EQ(memory.load32(0x100), 7u);
+    EXPECT_EQ(sim.counters().stall_cycles, 2u);
+}
+
+TEST(PipelineSimTest, BranchOperandWaitsForItsProducer) {
+    Memory memory;
+    load_program(memory, BRANCH_OPERAND_DEPENDENCY);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 10);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 12u);
+    EXPECT_EQ(sim.registers().read(2), 9u);
+    EXPECT_EQ(sim.counters().stall_cycles, 2u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u + 2u);
+}
+
+TEST(PipelineSimTest, WritesToX0NeverCauseStalls) {
+    Memory memory;
+    load_program(memory, X0_NEVER_STALLS);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u);
+}
+
+TEST(PipelineSimTest, LoadedValueIsAvailableAfterTheLoadWritesBack) {
+    Memory memory;
+    load_program(memory, LOAD_USE);
+    memory.store32(0x100, 21);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+    EXPECT_EQ(sim.registers().read(2), 42u);
+    EXPECT_EQ(sim.counters().stall_cycles, 2u);
+}

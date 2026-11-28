@@ -20,6 +20,12 @@ namespace rv::test::programs {
     constexpr uint32_t ECALL = 0x00000073;            // ecall
     constexpr uint32_t EBREAK = 0x00100073;           // ebreak
     constexpr uint32_t ALL_ONES = 0xffffffff;         // illegal
+    constexpr uint32_t ADD_X2_X1_X1 = 0x00108133;     // add x2, x1, x1
+    constexpr uint32_t ADDI_X0_X0_1 = 0x00100013;     // addi x0, x0, 1
+    constexpr uint32_t ADD_X2_X0_X0 = 0x00000133;     // add x2, x0, x0
+    constexpr uint32_t BEQ_X1_X0_8 = 0x00008463;      // beq x1, x0, 8
+    constexpr uint32_t ADDI_X2_X0_9 = 0x00900113;     // addi x2, x0, 9
+    constexpr uint32_t LW_X1_256_X0 = 0x10002083;     // lw x1, 256(x0)
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -36,4 +42,19 @@ namespace rv::test::programs {
     inline const std::vector<uint32_t> EXIT_42 = {ADDI_X17_X0_93, ADDI_X10_X0_42, ECALL};
 
     inline const std::vector<uint32_t> ILLEGAL_AFTER_ADD = {ADDI_X1_X0_5, ALL_ONES};
+
+    inline const std::vector<uint32_t> DEPENDENT_PAIR = {ADDI_X1_X0_5, ADD_X2_X1_X1, EBREAK};
+
+    inline const std::vector<uint32_t> CONSUMER_TWO_BEHIND_PRODUCER = {
+        ADDI_X1_X0_5, ADDI_X3_X0_3, ADD_X2_X1_X1, EBREAK};
+
+    inline const std::vector<uint32_t> STORE_DATA_DEPENDENCY = {ADDI_X1_X0_7, SW_X1_256_X0, EBREAK};
+
+    inline const std::vector<uint32_t> BRANCH_OPERAND_DEPENDENCY = {ADDI_X1_X0_1, BEQ_X1_X0_8,
+                                                                    ADDI_X2_X0_9, EBREAK};
+
+    inline const std::vector<uint32_t> X0_NEVER_STALLS = {ADDI_X0_X0_1, ADD_X2_X0_X0, EBREAK};
+
+    // Memory at 0x100 must be initialised by the test.
+    inline const std::vector<uint32_t> LOAD_USE = {LW_X1_256_X0, ADD_X2_X1_X1, EBREAK};
 }

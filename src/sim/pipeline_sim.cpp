@@ -31,6 +31,21 @@ namespace rv::sim {
             return decoded;
         }
 
+        // Relies on decoder invariants: register fields an instruction does not
+        // use are 0, and formats without rd have rd == 0, so x0 never creates a
+        // dependency and nothing stalls on a field that is not read.
+        bool depends_on(const isa::DecodedInstr& consumer, const isa::DecodedInstr& producer) {
+            return producer.rd != 0 &&
+                   (consumer.rs1 == producer.rd || consumer.rs2 == producer.rd);
+        }
+
+        // No forwarding: a consumer in ID waits while its producer is in EX or
+        // MEM. A producer in WB needs no stall (WB writes before ID reads).
+        bool must_stall(const isa::DecodedInstr& consumer, const timing::PipelineState& current) {
+            return (current.id_ex.valid && depends_on(consumer, current.id_ex.instr)) ||
+                   (current.ex_mem.valid && depends_on(consumer, current.ex_mem.instr));
+        }
+
         timing::ExMem execute_stage(const timing::IdEx& decoded) {
             timing::ExMem executed;
             if (!decoded.valid) {
@@ -84,8 +99,16 @@ namespace rv::sim {
         next.mem_wb = memory_stage(current.ex_mem, memory_);
         next.ex_mem = execute_stage(current.id_ex);
         next.id_ex = decode_stage(current.if_id, registers_);
-        next.if_id = fetch_stage(memory_, current.fetch_pc);
-        next.fetch_pc = current.fetch_pc + 4;
+        if (next.id_ex.valid && must_stall(next.id_ex.instr, current)) {
+            // Hold IF/ID and the fetch PC; send a bubble into EX.
+            next.id_ex = timing::IdEx{};
+            next.if_id = current.if_id;
+            next.fetch_pc = current.fetch_pc;
+            ++counters_.stall_cycles;
+        } else {
+            next.if_id = fetch_stage(memory_, current.fetch_pc);
+            next.fetch_pc = current.fetch_pc + 4;
+        }
 
         state_ = next;
         return std::nullopt;

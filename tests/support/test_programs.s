@@ -38,3 +38,35 @@ ecall
 # ILLEGAL_AFTER_ADD
 addi  x1, x0, 5
 .word 0xffffffff
+
+# DEPENDENT_PAIR
+addi  x1, x0, 5
+add   x2, x1, x1
+ebreak
+
+# CONSUMER_TWO_BEHIND_PRODUCER
+addi  x1, x0, 5
+addi  x3, x0, 3
+add   x2, x1, x1
+ebreak
+
+# STORE_DATA_DEPENDENCY
+addi  x1, x0, 7
+sw    x1, 256(x0)
+ebreak
+
+# BRANCH_OPERAND_DEPENDENCY
+addi  x1, x0, 1
+beq   x1, x0, 8
+addi  x2, x0, 9
+ebreak
+
+# X0_NEVER_STALLS
+addi  x0, x0, 1
+add   x2, x0, x0
+ebreak
+
+# LOAD_USE
+lw    x1, 256(x0)
+add   x2, x1, x1
+ebreak
