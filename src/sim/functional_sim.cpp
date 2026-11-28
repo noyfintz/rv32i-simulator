@@ -43,8 +43,8 @@ namespace rv::sim {
             }
         }
 
-        // Which ECALLs exist is environment policy, so it lives in the driver
-        // rather than in the pure execute().
+        // System call handling belongs to the execution environment,
+        // independent of instruction semantics.
         StopInfo stop_for_trap(const isa::DecodedInstr& instr, const arch::ExecResult& result,
                                const arch::RegisterFile& registers) {
             StopInfo stop;
