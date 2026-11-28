@@ -1,0 +1,288 @@
+#include <gtest/gtest.h>
+#include "rv/sim/pipeline_sim.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "../../support/test_programs.hpp"
+
+using namespace rv::sim;
+using namespace rv::test::programs;
+using rv::mem::Memory;
+
+namespace {
+    constexpr uint32_t SP = 2;
+    constexpr uint32_t A0 = 10;
+
+    void load_program(Memory& memory, const std::vector<uint32_t>& program,
+                      const uint32_t start_address = 0) {
+        uint32_t address = start_address;
+        for (const uint32_t word : program) {
+            memory.store32(address, word);
+            address += 4;
+        }
+    }
+
+    // Bounded execution: a deadlocked pipeline fails the test instead of hanging.
+    std::optional<StopInfo> run_cycles(PipelineSim& sim, const uint64_t max_cycles) {
+        for (uint64_t cycle = 0; cycle < max_cycles; ++cycle) {
+            if (std::optional<StopInfo> stop = sim.step_cycle()) {
+                return stop;
+            }
+        }
+        return std::nullopt;
+    }
+
+    void expect_same_latches(const PipelineSim& a, const PipelineSim& b) {
+        const rv::timing::PipelineState& left = a.state();
+        const rv::timing::PipelineState& right = b.state();
+        EXPECT_EQ(left.fetch_pc, right.fetch_pc);
+        EXPECT_EQ(left.if_id.valid, right.if_id.valid);
+        EXPECT_EQ(left.if_id.pc, right.if_id.pc);
+        EXPECT_EQ(left.if_id.raw, right.if_id.raw);
+        EXPECT_EQ(left.id_ex.valid, right.id_ex.valid);
+        EXPECT_EQ(left.id_ex.instr.pc, right.id_ex.instr.pc);
+        EXPECT_EQ(left.id_ex.rs1_value, right.id_ex.rs1_value);
+        EXPECT_EQ(left.id_ex.rs2_value, right.id_ex.rs2_value);
+        EXPECT_EQ(left.ex_mem.valid, right.ex_mem.valid);
+        EXPECT_EQ(left.ex_mem.instr.pc, right.ex_mem.instr.pc);
+        EXPECT_EQ(left.ex_mem.result.rd_value, right.ex_mem.result.rd_value);
+        EXPECT_EQ(left.ex_mem.result.next_pc, right.ex_mem.result.next_pc);
+        EXPECT_EQ(left.mem_wb.valid, right.mem_wb.valid);
+        EXPECT_EQ(left.mem_wb.instr.pc, right.mem_wb.instr.pc);
+        EXPECT_EQ(left.mem_wb.result.rd_value, right.mem_wb.result.rd_value);
+    }
+
+    void expect_same_architectural_state(const PipelineSim& a, const Memory& memory_a,
+                                         const PipelineSim& b, const Memory& memory_b) {
+        EXPECT_EQ(a.registers().values(), b.registers().values());
+        EXPECT_TRUE(memory_a.bytes() == memory_b.bytes());
+        EXPECT_EQ(a.pc(), b.pc());
+        EXPECT_EQ(a.instructions_retired(), b.instructions_retired());
+        EXPECT_EQ(a.counters().cycles, b.counters().cycles);
+        EXPECT_EQ(a.counters().stall_cycles, b.counters().stall_cycles);
+        EXPECT_EQ(a.counters().flushes, b.counters().flushes);
+    }
+}
+
+// --- Fill and timing -------------------------------------------------------------
+
+TEST(PipelineSimTest, StartsAtEntryWithStackPointerAtTopOfMemory) {
+    Memory memory;
+    const PipelineSim sim(memory, 0x200);
+    EXPECT_EQ(sim.pc(), 0x200u);
+    EXPECT_EQ(sim.state().fetch_pc, 0x200u);
+    EXPECT_EQ(sim.registers().read(SP), 0x100000u);
+    EXPECT_EQ(sim.instructions_retired(), 0u);
+    EXPECT_EQ(sim.counters().cycles, 0u);
+}
+
+TEST(PipelineSimTest, FirstCycleFetchesTheEntryInstruction) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_EQ(sim.counters().cycles, 1u);
+    EXPECT_TRUE(sim.state().if_id.valid);
+    EXPECT_EQ(sim.state().if_id.pc, 0u);
+    EXPECT_EQ(sim.state().if_id.raw, ADDI_X1_X0_1);
+    EXPECT_EQ(sim.state().fetch_pc, 4u);
+    EXPECT_FALSE(sim.state().id_ex.valid);
+    EXPECT_FALSE(sim.state().ex_mem.valid);
+    EXPECT_FALSE(sim.state().mem_wb.valid);
+}
+
+TEST(PipelineSimTest, InstructionsAdvanceOneStagePerCycleAndRetireInCycleFive) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+
+    ASSERT_FALSE(run_cycles(sim, 4).has_value());
+    EXPECT_EQ(sim.state().mem_wb.instr.pc, 0u);
+    EXPECT_EQ(sim.state().ex_mem.instr.pc, 4u);
+    EXPECT_EQ(sim.state().id_ex.instr.pc, 8u);
+    EXPECT_EQ(sim.state().if_id.pc, 12u);
+    EXPECT_EQ(sim.instructions_retired(), 0u);
+    EXPECT_EQ(sim.pc(), 0u);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_EQ(sim.instructions_retired(), 1u);
+    EXPECT_EQ(sim.registers().read(1), 1u);
+    EXPECT_EQ(sim.pc(), 4u);
+}
+
+TEST(PipelineSimTest, IndependentInstructionsRetireOnePerCycleAfterFill) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+
+    ASSERT_FALSE(run_cycles(sim, 8).has_value());
+    const std::optional<StopInfo> stop = sim.step_cycle();  // ebreak reaches WB in cycle 4 + 5
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 16u);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+    EXPECT_EQ(sim.instructions_retired(), 4u);
+    EXPECT_EQ(sim.pc(), 16u);
+    EXPECT_EQ(sim.registers().read(4), 4u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().flushes, 0u);
+}
+
+TEST(PipelineSimTest, RegisterFileWritesBeforeReadsInTheSameCycle) {
+    Memory memory;
+    load_program(memory, CONSUMER_THREE_BEHIND_PRODUCER);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 9);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.registers().read(4), 10u);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+}
+
+// --- Memory ordering and commit point --------------------------------------------
+
+TEST(PipelineSimTest, StoreCommitsBeforeAYoungerLoadReadsMemory) {
+    Memory memory;
+    load_program(memory, STORE_THEN_LOAD);
+    memory.store32(0x100, 0xAAAAAAAAu);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(memory.load32(0x100), 0u);
+    EXPECT_EQ(sim.registers().read(2), 0u);
+}
+
+TEST(PipelineSimTest, YoungerStoreBehindAStopNeverCommits) {
+    Memory memory;
+    load_program(memory, STORE_BEHIND_BREAKPOINT);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 6);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(memory.load32(0x100), 0u);
+    EXPECT_EQ(sim.instructions_retired(), 1u);
+}
+
+// --- Stops -----------------------------------------------------------------------
+
+TEST(PipelineSimTest, ExitSyscallReadsArchitecturalRegistersInWriteBack) {
+    Memory memory;
+    load_program(memory, EXIT_42);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 7);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Exit);
+    EXPECT_EQ(stop->exit_code, 42u);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(stop->raw_instruction, ECALL);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_EQ(sim.pc(), 8u);
+    EXPECT_EQ(sim.registers().read(A0), 42u);
+}
+
+TEST(PipelineSimTest, IllegalInstructionStopsWithoutRetiring) {
+    Memory memory;
+    load_program(memory, ILLEGAL_AFTER_ADD);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 6);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::IllegalInstruction);
+    EXPECT_EQ(stop->pc, 4u);
+    EXPECT_EQ(stop->raw_instruction, ALL_ONES);
+    EXPECT_EQ(sim.instructions_retired(), 1u);
+    EXPECT_EQ(sim.registers().read(1), 5u);
+    EXPECT_EQ(sim.pc(), 4u);
+}
+
+TEST(PipelineSimTest, HaltedSimulatorDoesNotAdvance) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+
+    const std::optional<StopInfo> again = sim.step_cycle();
+    ASSERT_TRUE(again.has_value());
+    EXPECT_EQ(again->reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.run().reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.run(0).reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+    EXPECT_EQ(sim.instructions_retired(), 4u);
+}
+
+// --- Instruction limit and resuming ----------------------------------------------
+
+TEST(PipelineSimTest, RunWithZeroLimitExecutesNoCycles) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+
+    const StopInfo stop = sim.run(0);
+    EXPECT_EQ(stop.reason, StopReason::InstructionLimit);
+    EXPECT_EQ(stop.pc, 0u);
+    EXPECT_EQ(sim.counters().cycles, 0u);
+}
+
+TEST(PipelineSimTest, InstructionLimitAppliesPerRunCall) {
+    Memory memory;
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory);
+
+    const StopInfo first = sim.run(1);
+    EXPECT_EQ(first.reason, StopReason::InstructionLimit);
+    EXPECT_EQ(first.pc, 4u);
+    EXPECT_EQ(sim.instructions_retired(), 1u);
+    EXPECT_EQ(sim.counters().cycles, 5u);
+
+    EXPECT_EQ(sim.run(2).reason, StopReason::InstructionLimit);
+    EXPECT_EQ(sim.instructions_retired(), 3u);
+    EXPECT_EQ(sim.counters().cycles, 7u);
+
+    EXPECT_EQ(sim.run().reason, StopReason::Breakpoint);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+}
+
+TEST(PipelineSimTest, SplitRunsMatchAnUninterruptedRun) {
+    for (const std::vector<uint64_t>& limits :
+         {std::vector<uint64_t>{1, 1, 1, 1, 1}, {2, 1, 9}, {3, 100}}) {
+        Memory whole_memory;
+        load_program(whole_memory, INDEPENDENT_ADDS);
+        PipelineSim whole(whole_memory);
+        const StopInfo whole_stop = whole.run();
+
+        Memory split_memory;
+        load_program(split_memory, INDEPENDENT_ADDS);
+        PipelineSim split(split_memory);
+        StopInfo split_stop;
+        for (const uint64_t limit : limits) {
+            split_stop = split.run(limit);
+        }
+
+        EXPECT_EQ(split_stop.reason, whole_stop.reason);
+        EXPECT_EQ(split_stop.pc, whole_stop.pc);
+        expect_same_architectural_state(split, split_memory, whole, whole_memory);
+    }
+}
+
+TEST(PipelineSimTest, SameRetirementBoundaryGivesIdenticalPipelineState) {
+    Memory direct_memory;
+    load_program(direct_memory, INDEPENDENT_ADDS);
+    PipelineSim direct(direct_memory);
+    ASSERT_EQ(direct.run(3).reason, StopReason::InstructionLimit);
+
+    Memory split_memory;
+    load_program(split_memory, INDEPENDENT_ADDS);
+    PipelineSim split(split_memory);
+    ASSERT_EQ(split.run(1).reason, StopReason::InstructionLimit);
+    ASSERT_EQ(split.run(2).reason, StopReason::InstructionLimit);
+
+    expect_same_architectural_state(split, split_memory, direct, direct_memory);
+    expect_same_latches(split, direct);
+}

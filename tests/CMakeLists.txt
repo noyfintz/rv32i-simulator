@@ -14,11 +14,11 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 
 # Adds a GoogleTest executable linked against the core library and registers
-# each of its test cases with CTest.
+# each of its test cases with CTest. Extra arguments go to gtest_discover_tests.
 function(rv_add_test test_name source_file)
     add_executable(${test_name} ${source_file})
     target_link_libraries(${test_name} PRIVATE rv_core rv_warnings gtest_main)
-    gtest_discover_tests(${test_name})
+    gtest_discover_tests(${test_name} ${ARGN})
 endfunction()
 
 rv_add_test(test_decoder unit/isa/test_decoder.cpp)
@@ -28,6 +28,8 @@ rv_add_test(test_execute unit/arch/test_execute.cpp)
 rv_add_test(test_memory unit/mem/test_memory.cpp)
 rv_add_test(test_functional_sim unit/sim/test_functional_sim.cpp)
 rv_add_test(test_memory_access unit/sim/test_memory_access.cpp)
+# Timeout as a backstop: a deadlocked pipeline must not hang the test run.
+rv_add_test(test_pipeline_sim unit/sim/test_pipeline_sim.cpp PROPERTIES TIMEOUT 60)
 rv_add_test(test_loader unit/io/test_loader.cpp)
 rv_add_test(test_cli unit/sim/test_cli.cpp)
 
