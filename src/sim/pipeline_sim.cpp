@@ -9,11 +9,17 @@ namespace rv::sim {
     namespace {
         constexpr uint32_t SP = 2;
 
+        // A faulting fetch produces a token instead of throwing: the fetch may
+        // be on the wrong path, so the fault must only act if it reaches WB.
         timing::IfId fetch_stage(const mem::Memory& memory, const uint32_t fetch_pc) {
             timing::IfId fetched;
             fetched.valid = true;
             fetched.pc = fetch_pc;
-            fetched.raw = memory.load32(fetch_pc);
+            try {
+                fetched.raw = memory.load32(fetch_pc);
+            } catch (const mem::MemoryFault& fault) {
+                fetched.fetch_fault = fault;
+            }
             return fetched;
         }
 
@@ -25,6 +31,11 @@ namespace rv::sim {
                 return decoded;
             }
             decoded.valid = true;
+            if (fetched.fetch_fault) {
+                decoded.instr.pc = fetched.pc;  // token: default ILLEGAL record, no registers
+                decoded.fetch_fault = fetched.fetch_fault;
+                return decoded;
+            }
             decoded.instr = isa::Decoder::decode(fetched.raw, fetched.pc);
             decoded.rs1_value = registers.read(decoded.instr.rs1);
             decoded.rs2_value = registers.read(decoded.instr.rs2);
@@ -53,11 +64,16 @@ namespace rv::sim {
             }
             executed.valid = true;
             executed.instr = decoded.instr;
-            executed.result = arch::execute(decoded.instr, decoded.rs1_value, decoded.rs2_value);
+            executed.fetch_fault = decoded.fetch_fault;
+            if (!decoded.fetch_fault) {
+                executed.result =
+                    arch::execute(decoded.instr, decoded.rs1_value, decoded.rs2_value);
+            }
             return executed;
         }
 
-        // Loads only; stores are committed in WB.
+        // Loads only; stores are committed in WB. A load fault is recorded and
+        // acts in WB, in program order.
         timing::MemWb memory_stage(const timing::ExMem& executed, const mem::Memory& memory) {
             timing::MemWb accessed;
             if (!executed.valid) {
@@ -66,12 +82,26 @@ namespace rv::sim {
             accessed.valid = true;
             accessed.instr = executed.instr;
             accessed.result = executed.result;
+            accessed.fetch_fault = executed.fetch_fault;
             const arch::MemoryOp& access = executed.result.memory;
-            if (access.kind == arch::MemoryOpKind::Load) {
-                accessed.result.rd_value = arch::extend_load(perform_load(memory, access),
-                                                             access.width, access.sign_extend);
+            if (!executed.fetch_fault && access.kind == arch::MemoryOpKind::Load) {
+                try {
+                    accessed.result.rd_value = arch::extend_load(
+                        perform_load(memory, access), access.width, access.sign_extend);
+                } catch (const mem::MemoryFault& fault) {
+                    accessed.load_fault = fault;
+                }
             }
             return accessed;
+        }
+
+        // Fetch predicts pc + 4; an executed instruction whose next PC differs
+        // redirects fetch. Fetch-fault tokens and trapping instructions never
+        // redirect: they stop in WB before anything younger can commit.
+        bool redirects(const timing::ExMem& resolved) {
+            return resolved.valid && !resolved.fetch_fault &&
+                   resolved.result.trap == arch::Trap::None &&
+                   resolved.result.next_pc != resolved.instr.pc + 4;
         }
     }
 
@@ -98,31 +128,33 @@ namespace rv::sim {
         timing::PipelineState next;
         next.mem_wb = memory_stage(current.ex_mem, memory_);
         next.ex_mem = execute_stage(current.id_ex);
-        // Fetch predicts pc + 4. A resolved next PC that differs redirects fetch
-        // and squashes the two younger instructions; that takes priority over a
-        // stall of the (squashed) instruction in ID. A trapping instruction does
-        // not redirect: it stops in WB before anything younger can commit.
-        const timing::ExMem& resolved = next.ex_mem;
-        if (resolved.valid && resolved.result.trap == arch::Trap::None &&
-            resolved.result.next_pc != resolved.instr.pc + 4) {
-            next.id_ex = timing::IdEx{};
-            next.if_id = timing::IfId{};
-            next.fetch_pc = resolved.result.next_pc;
+
+        // A redirect squashes the two younger instructions (in ID and being
+        // fetched), including a stalled one or a fetch-fault token, and resumes
+        // fetching at the resolved target.
+        if (redirects(next.ex_mem)) {
+            next.fetch_pc = next.ex_mem.result.next_pc;
+            next.fetch_suspended = false;
             ++counters_.flushes;
             state_ = next;
             return std::nullopt;
         }
 
         next.id_ex = decode_stage(current.if_id, registers_);
+        next.fetch_suspended = current.fetch_suspended;
         if (next.id_ex.valid && must_stall(next.id_ex.instr, current)) {
             // Hold IF/ID and the fetch PC; send a bubble into EX.
             next.id_ex = timing::IdEx{};
             next.if_id = current.if_id;
             next.fetch_pc = current.fetch_pc;
             ++counters_.stall_cycles;
+        } else if (current.fetch_suspended) {
+            // One token per fault: fetch stays idle until a redirect.
+            next.fetch_pc = current.fetch_pc;
         } else {
             next.if_id = fetch_stage(memory_, current.fetch_pc);
-            next.fetch_pc = current.fetch_pc + 4;
+            next.fetch_suspended = next.if_id.fetch_fault.has_value();
+            next.fetch_pc = next.fetch_suspended ? current.fetch_pc : current.fetch_pc + 4;
         }
 
         state_ = next;
@@ -145,21 +177,34 @@ namespace rv::sim {
         return limit_reached;
     }
 
-    // The only stage with architectural side effects. A trapping instruction
-    // stops the run here, so nothing younger can have committed anything.
+    // The only stage with architectural side effects. Faults and traps stop
+    // the run here, in program order, before anything younger commits. A
+    // faulting store changes nothing (Memory validates before writing).
     std::optional<StopInfo> PipelineSim::write_back(const timing::MemWb& retiring) {
         if (!retiring.valid) {
             return std::nullopt;
         }
+        const isa::DecodedInstr& instr = retiring.instr;
         const arch::ExecResult& result = retiring.result;
+        if (retiring.fetch_fault) {
+            return stop_for_fault(StopReason::FetchFault, instr.pc, 0, *retiring.fetch_fault);
+        }
+        if (retiring.load_fault) {
+            return stop_for_fault(StopReason::MemoryFault, instr.pc, instr.raw,
+                                  *retiring.load_fault);
+        }
         if (result.trap != arch::Trap::None) {
-            return stop_for_trap(retiring.instr, result, registers_);
+            return stop_for_trap(instr, result, registers_);
         }
         if (result.memory.kind == arch::MemoryOpKind::Store) {
-            perform_store(memory_, result.memory);
+            try {
+                perform_store(memory_, result.memory);
+            } catch (const mem::MemoryFault& fault) {
+                return stop_for_fault(StopReason::MemoryFault, instr.pc, instr.raw, fault);
+            }
         }
         if (result.writes_rd) {
-            registers_.write(retiring.instr.rd, result.rd_value);
+            registers_.write(instr.rd, result.rd_value);
         }
         pc_ = result.next_pc;
         ++instructions_retired_;

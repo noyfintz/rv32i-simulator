@@ -118,3 +118,27 @@ add   x2, x2, x1
 addi  x1, x1, -1
 bne   x1, x0, -8
 ebreak
+
+# FETCH_PAST_END (loaded into an 8-byte memory)
+addi  x1, x0, 1
+addi  x2, x0, 2
+
+# FETCH_FAULT_ON_WRONG_PATH (loaded into a 16-byte memory)
+jal   x0, 12
+ebreak
+.word 0
+jal   x0, -8
+
+# LOAD_FAULT
+addi  x5, x0, -4
+addi  x6, x0, 123
+lw    x6, 0(x5)
+
+# STORE_FAULT
+addi  x1, x0, -1
+addi  x5, x0, 0x101
+sw    x1, 0(x5)
+
+# MISALIGNED_JUMP_TARGET
+addi  x5, x0, 0x102
+jalr  x1, 0(x5)

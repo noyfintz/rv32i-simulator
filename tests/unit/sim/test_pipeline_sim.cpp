@@ -52,6 +52,12 @@ namespace {
         EXPECT_EQ(left.mem_wb.valid, right.mem_wb.valid);
         EXPECT_EQ(left.mem_wb.instr.pc, right.mem_wb.instr.pc);
         EXPECT_EQ(left.mem_wb.result.rd_value, right.mem_wb.result.rd_value);
+        EXPECT_EQ(left.fetch_suspended, right.fetch_suspended);
+        EXPECT_EQ(left.if_id.fetch_fault.has_value(), right.if_id.fetch_fault.has_value());
+        EXPECT_EQ(left.id_ex.fetch_fault.has_value(), right.id_ex.fetch_fault.has_value());
+        EXPECT_EQ(left.ex_mem.fetch_fault.has_value(), right.ex_mem.fetch_fault.has_value());
+        EXPECT_EQ(left.mem_wb.fetch_fault.has_value(), right.mem_wb.fetch_fault.has_value());
+        EXPECT_EQ(left.mem_wb.load_fault.has_value(), right.mem_wb.load_fault.has_value());
     }
 
     void expect_same_architectural_state(const PipelineSim& a, const Memory& memory_a,
@@ -494,4 +500,127 @@ TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRun) {
     ASSERT_EQ(split.run(5).reason, StopReason::InstructionLimit);
     expect_same_architectural_state(split, split_memory, direct, direct_memory);
     expect_same_latches(split, direct);
+}
+
+// --- Faults ----------------------------------------------------------------------
+
+TEST(PipelineSimTest, FetchFaultTravelsAsOneTokenWithItsPcAndStopsInWriteBack) {
+    Memory memory(8);
+    load_program(memory, FETCH_PAST_END);
+    PipelineSim sim(memory);
+
+    ASSERT_FALSE(run_cycles(sim, 3).has_value());
+    EXPECT_TRUE(sim.state().if_id.valid);
+    EXPECT_TRUE(sim.state().if_id.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().if_id.pc, 8u);
+    EXPECT_TRUE(sim.state().fetch_suspended);
+    EXPECT_EQ(sim.state().fetch_pc, 8u);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_TRUE(sim.state().id_ex.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().id_ex.instr.pc, 8u);
+    EXPECT_FALSE(sim.state().if_id.valid);  // suspended: no second token
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_TRUE(sim.state().ex_mem.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().ex_mem.instr.pc, 8u);
+    EXPECT_FALSE(sim.state().id_ex.valid);
+    EXPECT_FALSE(sim.state().if_id.valid);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_TRUE(sim.state().mem_wb.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().mem_wb.instr.pc, 8u);
+    EXPECT_FALSE(sim.state().ex_mem.valid);
+
+    const std::optional<StopInfo> stop = sim.step_cycle();
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::FetchFault);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(stop->raw_instruction, 0u);
+    ASSERT_TRUE(stop->memory_fault.has_value());
+    EXPECT_EQ(stop->memory_fault->address(), 8u);
+    EXPECT_EQ(stop->memory_fault->size(), 4u);
+    EXPECT_EQ(stop->memory_fault->reason(), rv::mem::FaultReason::OutOfBounds);
+    EXPECT_EQ(sim.counters().cycles, 7u);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_EQ(sim.pc(), 8u);
+}
+
+TEST(PipelineSimTest, RedirectSquashesAWrongPathFetchFaultAndResumesFetching) {
+    Memory memory(16);
+    load_program(memory, FETCH_FAULT_ON_WRONG_PATH);
+    PipelineSim sim(memory);
+
+    ASSERT_FALSE(run_cycles(sim, 5).has_value());
+    EXPECT_TRUE(sim.state().if_id.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().if_id.pc, 16u);
+    EXPECT_TRUE(sim.state().fetch_suspended);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());  // the jal at 12 redirects to 4
+    EXPECT_FALSE(sim.state().fetch_suspended);
+    EXPECT_FALSE(sim.state().if_id.valid);
+    EXPECT_FALSE(sim.state().id_ex.valid);
+    EXPECT_EQ(sim.state().fetch_pc, 4u);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 5);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 4u);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_EQ(sim.counters().flushes, 2u);
+    EXPECT_EQ(sim.counters().cycles, 11u);
+}
+
+TEST(PipelineSimTest, LoadFaultStopsInWriteBackWithoutWritingRd) {
+    Memory memory;
+    load_program(memory, LOAD_FAULT);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 8);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::MemoryFault);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(stop->raw_instruction, LW_X6_0_X5);
+    ASSERT_TRUE(stop->memory_fault.has_value());
+    EXPECT_EQ(stop->memory_fault->address(), 0xFFFFFFFCu);
+    EXPECT_EQ(stop->memory_fault->access(), rv::mem::AccessType::Load);
+    EXPECT_EQ(stop->memory_fault->reason(), rv::mem::FaultReason::OutOfBounds);
+    EXPECT_EQ(sim.registers().read(6), 123u);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_EQ(sim.pc(), 8u);
+    EXPECT_EQ(sim.counters().cycles, 8u);
+}
+
+TEST(PipelineSimTest, StoreFaultStopsInWriteBackAndLeavesMemoryUnchanged) {
+    Memory memory;
+    load_program(memory, STORE_FAULT);
+    const std::vector<uint8_t> memory_before = memory.bytes();
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 9);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::MemoryFault);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(stop->raw_instruction, SW_X1_0_X5);
+    ASSERT_TRUE(stop->memory_fault.has_value());
+    EXPECT_EQ(stop->memory_fault->address(), 0x101u);
+    EXPECT_EQ(stop->memory_fault->access(), rv::mem::AccessType::Store);
+    EXPECT_EQ(stop->memory_fault->reason(), rv::mem::FaultReason::Misaligned);
+    EXPECT_TRUE(memory.bytes() == memory_before);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+}
+
+TEST(PipelineSimTest, MisalignedJumpTargetStopsWithoutLinkWrite) {
+    Memory memory;
+    load_program(memory, MISALIGNED_JUMP_TARGET);
+    PipelineSim sim(memory);
+    const uint32_t initial_x1 = sim.registers().read(1);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 10);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::MisalignedTarget);
+    EXPECT_EQ(stop->pc, 4u);
+    EXPECT_EQ(stop->trap_value, 0x102u);
+    EXPECT_EQ(sim.registers().read(1), initial_x1);
+    EXPECT_EQ(sim.instructions_retired(), 1u);
 }

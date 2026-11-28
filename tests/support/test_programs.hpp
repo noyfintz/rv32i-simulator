@@ -40,6 +40,16 @@ namespace rv::test::programs {
     constexpr uint32_t ADD_X2_X2_X1 = 0x00110133;     // add x2, x2, x1
     constexpr uint32_t ADDI_X1_X1_NEG1 = 0xfff08093;  // addi x1, x1, -1
     constexpr uint32_t BNE_X1_X0_NEG8 = 0xfe009ce3;   // bne x1, x0, -8
+    constexpr uint32_t JAL_X0_12 = 0x00c0006f;        // jal x0, 12
+    constexpr uint32_t JAL_X0_NEG8 = 0xff9ff06f;      // jal x0, -8
+    constexpr uint32_t ADDI_X5_X0_NEG4 = 0xffc00293;  // addi x5, x0, -4
+    constexpr uint32_t ADDI_X6_X0_123 = 0x07b00313;   // addi x6, x0, 123
+    constexpr uint32_t LW_X6_0_X5 = 0x0002a303;       // lw x6, 0(x5)
+    constexpr uint32_t ADDI_X1_X0_NEG1 = 0xfff00093;  // addi x1, x0, -1
+    constexpr uint32_t ADDI_X5_X0_0x101 = 0x10100293; // addi x5, x0, 0x101
+    constexpr uint32_t SW_X1_0_X5 = 0x0012a023;       // sw x1, 0(x5)
+    constexpr uint32_t ADDI_X5_X0_0x102 = 0x10200293; // addi x5, x0, 0x102
+    constexpr uint32_t JALR_X1_0_X5 = 0x000280e7;     // jalr x1, 0(x5)
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -96,4 +106,20 @@ namespace rv::test::programs {
     inline const std::vector<uint32_t> COUNTDOWN_LOOP = {ADDI_X1_X0_3,    ADDI_X2_X0_0,
                                                          ADD_X2_X2_X1,    ADDI_X1_X1_NEG1,
                                                          BNE_X1_X0_NEG8, EBREAK};
+
+    // Load into an 8-byte memory: the third fetch (address 8) faults.
+    inline const std::vector<uint32_t> FETCH_PAST_END = {ADDI_X1_X0_1, ADDI_X2_X0_2};
+
+    // Load into a 16-byte memory. 0: jal x0, 12   4: ebreak   8: 0   12: jal x0, -8.
+    // The sequential fetch after the jal at 12 faults (address 16) on the wrong path.
+    inline const std::vector<uint32_t> FETCH_FAULT_ON_WRONG_PATH = {JAL_X0_12, EBREAK, 0,
+                                                                    JAL_X0_NEG8};
+
+    inline const std::vector<uint32_t> LOAD_FAULT = {ADDI_X5_X0_NEG4, ADDI_X6_X0_123,
+                                                     LW_X6_0_X5};
+
+    inline const std::vector<uint32_t> STORE_FAULT = {ADDI_X1_X0_NEG1, ADDI_X5_X0_0x101,
+                                                      SW_X1_0_X5};
+
+    inline const std::vector<uint32_t> MISALIGNED_JUMP_TARGET = {ADDI_X5_X0_0x102, JALR_X1_0_X5};
 }
