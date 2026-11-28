@@ -44,9 +44,15 @@ for source in "$ROOT"/programs/*.c; do
     "$CLANG" $CFLAGS -c "$source" -o "$WORK/$name.o"
     "$LINKER" -T "$ROOT/link.ld" "$WORK/start.o" "$WORK/$name.o" -o "$WORK/$name.elf"
 
-    "$OBJDUMP" -d --no-show-raw-insn -M no-aliases "$WORK/$name.elf" |
-        awk -F'\t' '/^ +[0-9a-f]+:/ { split($2, field, " "); print field[1] }' |
+    # Disassemble to a file, not a pipe, so set -e sees an objdump failure
+    # (POSIX sh has no pipefail). An empty list would make the check vacuous.
+    "$OBJDUMP" -d --no-show-raw-insn -M no-aliases "$WORK/$name.elf" > "$WORK/$name.dis"
+    awk -F'\t' '/^ +[0-9a-f]+:/ { split($2, field, " "); print field[1] }' "$WORK/$name.dis" |
         sort -u > "$WORK/$name.mnemonics"
+    if [ ! -s "$WORK/$name.mnemonics" ]; then
+        echo "error: no instructions found in the disassembly of $name" >&2
+        exit 1
+    fi
     for mnemonic in $(cat "$WORK/$name.mnemonics"); do
         case " $(echo $RV32I_MNEMONICS) " in
             *" $mnemonic "*) ;;
