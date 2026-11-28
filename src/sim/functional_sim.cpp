@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <stdexcept>
+#include <string>
 
 #include "rv/arch/execute.hpp"
 #include "rv/isa/decoder.hpp"
@@ -20,27 +22,38 @@ namespace rv::sim {
             return static_cast<uint32_t>(memory_size & ~std::size_t{15});
         }
 
+        // An invalid width is a simulator bug, not a guest fault: it throws
+        // std::logic_error (never MemoryFault, so step() does not report it as
+        // a guest stop) and stays active in Release builds, unlike assert.
+        [[noreturn]] void throw_invalid_width(const char* operation,
+                                              const arch::AccessWidth width) {
+            throw std::logic_error(std::string(operation) + ": invalid AccessWidth " +
+                                   std::to_string(static_cast<unsigned>(width)));
+        }
+
+        // The switches stay default-less so -Wswitch flags any new AccessWidth.
         uint32_t perform_load(const mem::Memory& memory, const arch::MemoryOp& load) {
             switch (load.width) {
                 case arch::AccessWidth::Byte: return memory.load8(load.address);
                 case arch::AccessWidth::Half: return memory.load16(load.address);
                 case arch::AccessWidth::Word: return memory.load32(load.address);
             }
-            return 0;
+            throw_invalid_width("perform_load", load.width);
         }
 
         void perform_store(mem::Memory& memory, const arch::MemoryOp& store) {
             switch (store.width) {
                 case arch::AccessWidth::Byte:
                     memory.store8(store.address, static_cast<uint8_t>(store.store_value));
-                    break;
+                    return;
                 case arch::AccessWidth::Half:
                     memory.store16(store.address, static_cast<uint16_t>(store.store_value));
-                    break;
+                    return;
                 case arch::AccessWidth::Word:
                     memory.store32(store.address, store.store_value);
-                    break;
+                    return;
             }
+            throw_invalid_width("perform_store", store.width);
         }
 
         // System call handling belongs to the execution environment,
