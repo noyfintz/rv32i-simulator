@@ -7,9 +7,9 @@ processor architecture.
 
 The end goal is a cycle-accurate five-stage pipeline (IF, ID, EX, MEM, WB)
 with forwarding, hazard detection and branch prediction, checked against a
-simple instruction-level simulator. The instruction-level simulator and a
-first, correct pipeline without forwarding are complete; **forwarding is the
-next milestone.** See the [roadmap](#roadmap).
+simple instruction-level simulator. The instruction-level simulator and the
+pipeline with forwarding and hazard detection are complete; **branch
+prediction is the next milestone.** See the [roadmap](#roadmap).
 
 ## Motivation
 
@@ -37,12 +37,14 @@ the correctness of the pipeline.
 - **Functional simulator** with precise stops: `ECALL` exit (`a7 = 93`),
   `EBREAK`, illegal instructions, misaligned jump targets, memory faults, and
   an instruction limit.
-- **Five-stage pipeline** (IF, ID, EX, MEM, WB), in order and cycle by cycle.
-  There is no forwarding yet: a dependent instruction waits in ID until its
-  producer writes back. Fetch assumes branches are not taken, and a redirect
-  costs two cycles. It counts cycles, stall cycles and flushes, and stops on
-  exactly the same instruction with the same state as the functional
-  simulator.
+- **Five-stage pipeline** (IF, ID, EX, MEM, WB), in order and cycle by cycle,
+  with [operand forwarding](#forwarding) and a one-cycle load-use stall.
+  Forwarding can be turned off (`--no-forwarding`), in which case a dependent
+  instruction waits in ID until its producer writes back. Fetch assumes the
+  next instruction is at pc + 4; each redirect costs two cycles (the redirect
+  penalty). The pipeline counts
+  cycles, stall cycles and flushes, and stops on exactly the same instruction
+  with the same state as the functional simulator.
 - **Differential test** that runs both simulators side by side and compares
   registers, PC and retired count after every instruction, plus memory and
   the stop details.
@@ -76,6 +78,7 @@ the correctness of the pipeline.
 | `mem::Memory` | Byte-addressable memory; validates every access before changing anything. |
 | `sim::FunctionalSim` | Fetch, decode, execute and commit one instruction at a time; turns traps and faults into a `StopInfo`. |
 | `timing` pipeline registers | IF/ID, ID/EX, EX/MEM and MEM/WB; an invalid entry is a bubble. |
+| `timing` hazard unit | Stateless functions that choose each EX operand's forwarding source and decide stalls in ID. |
 | `sim::PipelineSim` | The five-stage pipeline, using the same decoder, `execute()` and memory helpers as the functional simulator. |
 | `io` loader, `sim` CLI | Load a flat binary at address 0 and run it from the command line. |
 
@@ -85,9 +88,12 @@ the correctness of the pipeline.
          IF ---IF/ID---> ID ---ID/EX---> EX ---EX/MEM---> MEM ---MEM/WB---> WB
      fetch at         decode,         execute(),       loads            register write,
      fetch_pc         read registers, resolve next PC  (Memory)         stores, retire,
-     (pc + 4)         stall on                                          stops
-                      dependencies
-       ^                                  |
+     (pc + 4)         stall on load-                                    stops
+                      use hazards       ^      ^
+       ^                                |      |
+       |                                |      +-- MEM/WB -> EX (producer in WB, incl. load data)
+       |                                +--------- EX/MEM -> EX (producer in MEM, not a load)
+       |                                  |
        +------------- redirect -----------+   next PC != pc + 4: squash ID and IF
 ```
 
@@ -100,6 +106,47 @@ Self-modifying code is not supported. An instruction fetched before an older
 store overwrites it runs with the old encoding, which can differ from the
 functional simulator. RISC-V requires `FENCE.I` (the Zifencei extension) for
 code that modifies itself, and it is not implemented.
+
+### Forwarding
+
+Every source operand is used in EX: ALU inputs, the load and store address,
+store data, branch comparisons and the JALR base. So all forwarding goes into
+EX:
+
+| Path | Producer is in, during the consumer's EX cycle | Value forwarded | Destination |
+|---|---|---|---|
+| EX/MEM → EX | EX/MEM (it executed in the previous cycle) | its ALU result, link address or LUI/AUIPC value; **not a load**, whose data is only read in MEM | rs1 and rs2 of the instruction in EX |
+| MEM/WB → EX | MEM/WB (being written back this cycle) | its result, including loaded data | rs1 and rs2 of the instruction in EX |
+| register file | already written back | value read in ID (WB writes the register file before ID reads it) | — |
+
+Without stalls, these positions correspond to producers one, two, and three
+or more instructions ahead. When both EX/MEM and MEM/WB write the consumer's
+register, EX/MEM wins because it holds the younger value. `x0` is never
+forwarded.
+
+**Load-use stall.** If the instruction in ID reads a register written by a
+load in ID/EX, it waits one cycle in ID. This covers every use: an ALU
+operand, a load or store address, store data, a branch operand or a JALR
+base. After the stall the load is in MEM/WB when the consumer reaches EX, and
+its data is forwarded from there. A load that is already in EX/MEM while the
+consumer is in ID needs no stall.
+
+**Not implemented:**
+
+- A MEM/WB → MEM path for store data. It would remove the stall in `lw x1;
+  sw x1, ...` (common in copy loops) by handing the loaded value to the store
+  in MEM. It is left out to keep a single stall rule; that pair costs one
+  cycle.
+- Forwarding into ID. It isn't needed, because branches resolve in EX.
+
+**Redirect penalty.** Fetch assumes the next instruction is at pc + 4. A
+redirect happens when an instruction resolves a different next PC in EX: a
+taken branch to any other address, a JAL or a JALR. The two younger
+instructions (in ID and being fetched) are squashed, so each redirect costs
+two cycles. A taken branch to pc + 4 does not redirect and costs nothing.
+
+With `--no-forwarding` the pipeline uses no forwarding paths: an instruction
+waits in ID until its producer has written back, up to two stall cycles.
 
 Design decisions:
 
@@ -157,15 +204,18 @@ instruction limit reached at pc 0x0000004c; 1000 instructions retired
 ```
 
 With `--mode pipeline` the same program runs on the pipeline, which also
-reports cycles and CPI:
+reports cycles and CPI. `--no-forwarding` turns forwarding off:
 
 ```console
 $ ./build/rv32i_simulator --mode pipeline benchmarks/binaries/fibonacci.bin
+exited with code 0; 247587 instructions retired; 308102 cycles, CPI 1.24
+$ ./build/rv32i_simulator --mode pipeline --no-forwarding benchmarks/binaries/fibonacci.bin
 exited with code 0; 247587 instructions retired; 384736 cycles, CPI 1.55
 ```
 
-Options: `--mode functional|pipeline`, `--max-instructions N`,
-`--memory-size BYTES` (default 1 MiB), `--help` and `--version`.
+Options: `--mode functional|pipeline`, `--no-forwarding` (pipeline only),
+`--max-instructions N`, `--memory-size BYTES` (default 1 MiB), `--help` and
+`--version`.
 
 ### Your own program
 
@@ -203,10 +253,11 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 176 tests: unit tests for each component, cycle-exact pipeline
-tests (fill, stalls, flushes, faults, split and resumed runs), the
-differential test, end-to-end runs of the three programs, and three smoke
-tests of the executable. The instruction encodings used by the `execute()`,
+There are 217 tests: unit tests for each component (including the hazard
+unit), cycle-exact pipeline tests with and without forwarding (fill, stalls,
+forwarding paths, flushes, faults, split and resumed runs), the differential
+test in both configurations, end-to-end runs of the three programs, and four
+smoke tests of the executable. The instruction encodings used by the `execute()`,
 simulator and CLI tests are generated with `llvm-mc` rather than written by
 hand; their assembly sources sit next to the tests (`tests/unit/arch/*.s`,
 `tests/unit/sim/*.s`, `tests/support/*.s`).
@@ -221,11 +272,41 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 
 ## Test programs
 
-| Program | Workload | Instructions retired | Pipeline cycles (CPI), no forwarding |
+| Program | Workload | Instructions retired |
+|---|---|---|
+| `sum_loop` | sums 1..1000 in a loop | 3,013 |
+| `fibonacci` | naive recursive `fibonacci(20)` | 247,587 |
+| `bubble_sort` | sorts 64 pseudo-random words | 19,502 |
+
+Pipeline cycles with and without forwarding (same executable, same binaries):
+
+| Program | `--no-forwarding` cycles (CPI) | forwarding cycles (CPI) | cycles saved |
 |---|---|---|---|
-| `sum_loop` | sums 1..1000 in a loop | 3,013 | 7,034 (2.33) |
-| `fibonacci` | naive recursive `fibonacci(20)` | 247,587 | 384,736 (1.55) |
-| `bubble_sort` | sorts 64 pseudo-random words | 19,502 | 34,883 (1.79) |
+| `sum_loop` | 7,034 (2.33) | 5,021 (1.67) | 28.6% |
+| `fibonacci` | 384,736 (1.55) | 308,102 (1.24) | 19.9% |
+| `bubble_sort` | 34,883 (1.79) | 24,454 (1.25) | 29.9% |
+
+To reproduce:
+
+```sh
+for program in sum_loop fibonacci bubble_sort; do
+  ./build/rv32i_simulator --mode pipeline benchmarks/binaries/$program.bin
+  ./build/rv32i_simulator --mode pipeline --no-forwarding benchmarks/binaries/$program.bin
+done
+```
+
+Cycles beyond one per retired instruction come from: the four cycles it takes
+to fill the pipeline; the stopping instruction (here the exiting `ECALL`),
+which goes through all five stages and takes one more cycle but does not
+retire; data-hazard stalls; and the two-cycle redirect penalty. With
+forwarding the stalls are load-use stalls only.
+
+The pipeline's `stall_cycles` counter counts cycles in which ID held an
+instruction because of a data hazard. That is not always the number of extra
+cycles: an instruction behind the stopping instruction can stall in ID in the
+last cycles, which is counted even though it never retires and delays nothing.
+This happens for `sum_loop` and `fibonacci` without forwarding, where one such
+stall cycle is counted behind the exiting `ECALL`.
 
 Each program checks its own result and exits with 0 on success. They are
 written in C (`benchmarks/programs/`) and compiled for plain RV32I, so they
@@ -242,14 +323,14 @@ Done:
 - Pure `execute()` shared by all simulators
 - Functional simulator with precise traps and an instruction limit
 - Flat binary loader, command-line driver, self-checking test programs
-- Five-stage pipeline without forwarding: dependency stalls, not-taken fetch
-  with flush on redirect, precise stops, cycle/stall/flush counters
+- Five-stage pipeline without forwarding: dependency stalls, fetch at pc + 4
+  with a flush on each redirect, precise stops, cycle/stall/flush counters
 - Differential test against the functional simulator
+- Forwarding from EX/MEM and MEM/WB with a one-cycle load-use stall,
+  switchable with `--no-forwarding`; differential test in both configurations
 
 Next:
 
-- Forwarding from EX/MEM and MEM/WB, with a one-cycle load-use stall; the
-  differential test must keep passing
 - Branch prediction: the current not-taken policy as the baseline, then a
   2-bit BHT with a BTB
 - CPI, stall and prediction-accuracy results for the test programs

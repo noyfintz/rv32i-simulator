@@ -22,6 +22,7 @@ namespace rv::sim {
             "\n"
             "options:\n"
             "  --mode MODE             functional or pipeline (default: functional)\n"
+            "  --no-forwarding         pipeline without operand forwarding (the baseline)\n"
             "  --max-instructions N    instruction limit (default: 100000000)\n"
             "  --memory-size BYTES     guest memory size, at most 4 GiB (default: 1048576)\n"
             "  --help                  print this help\n"
@@ -107,6 +108,8 @@ namespace rv::sim {
                 } else {
                     throw UsageError("--mode: unknown mode '" + mode + "'");
                 }
+            } else if (argument == "--no-forwarding") {
+                options.forwarding = false;
             } else if (argument == "--max-instructions") {
                 options.max_instructions = parse_positive_number(argument, next_value());
             } else if (argument == "--memory-size") {
@@ -126,6 +129,9 @@ namespace rv::sim {
 
         if (options.program_path.empty() && !options.show_help && !options.show_version) {
             throw UsageError("missing program file");
+        }
+        if (!options.forwarding && options.mode != Mode::Pipeline) {
+            throw UsageError("--no-forwarding requires --mode pipeline");
         }
         return options;
     }
@@ -159,7 +165,9 @@ namespace rv::sim {
 
         StopInfo stop;
         if (options.mode == Mode::Pipeline) {
-            PipelineSim sim(memory, program.entry_pc);
+            PipelineConfig config;
+            config.forwarding = options.forwarding;
+            PipelineSim sim(memory, program.entry_pc, config);
             stop = sim.run(options.max_instructions);
             err << describe(stop) << "; " << sim.instructions_retired()
                 << " instructions retired; " << sim.counters().cycles << " cycles, CPI "

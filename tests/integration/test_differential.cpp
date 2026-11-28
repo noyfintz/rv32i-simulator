@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../support/test_programs.hpp"
@@ -41,11 +42,12 @@ namespace {
     // pipeline retirement. A stopping instruction does not retire, so at the
     // pipeline's stop the oracle steps once more to reach its own stop.
     // Bounded: a deadlocked pipeline fails instead of hanging.
-    void expect_identical_execution(const Memory& initial_memory, const uint32_t entry_pc = 0) {
+    void expect_identical_execution(const Memory& initial_memory, const PipelineConfig config,
+                                    const uint32_t entry_pc = 0) {
         Memory oracle_memory = initial_memory;
         Memory pipeline_memory = initial_memory;
         FunctionalSim oracle(oracle_memory, entry_pc);
-        PipelineSim pipeline(pipeline_memory, entry_pc);
+        PipelineSim pipeline(pipeline_memory, entry_pc, config);
 
         while (true) {
             ASSERT_LE(pipeline.counters().cycles, 10 * pipeline.instructions_retired() + 100)
@@ -97,58 +99,83 @@ namespace {
     }
 }
 
+// Every case runs on the pipeline with and without forwarding.
+class DifferentialTest : public ::testing::TestWithParam<PipelineConfig> {};
+
+INSTANTIATE_TEST_SUITE_P(Pipeline, DifferentialTest,
+                         ::testing::Values(PipelineConfig{true}, PipelineConfig{false}),
+                         [](const ::testing::TestParamInfo<PipelineConfig>& info) {
+                             return info.param.forwarding ? "Forwarding" : "NoForwarding";
+                         });
+
 // --- Benchmark programs ----------------------------------------------------------
 
-TEST(DifferentialTest, SumLoop) { expect_identical_execution(memory_with_benchmark("sum_loop")); }
-
-TEST(DifferentialTest, RecursiveFibonacci) {
-    expect_identical_execution(memory_with_benchmark("fibonacci"));
+TEST_P(DifferentialTest, SumLoop) {
+    expect_identical_execution(memory_with_benchmark("sum_loop"), GetParam());
 }
 
-TEST(DifferentialTest, BubbleSort) {
-    expect_identical_execution(memory_with_benchmark("bubble_sort"));
+TEST_P(DifferentialTest, RecursiveFibonacci) {
+    expect_identical_execution(memory_with_benchmark("fibonacci"), GetParam());
+}
+
+TEST_P(DifferentialTest, BubbleSort) {
+    expect_identical_execution(memory_with_benchmark("bubble_sort"), GetParam());
 }
 
 // --- Focused hazard and stop programs --------------------------------------------
 
-TEST(DifferentialTest, HazardPrograms) {
+TEST_P(DifferentialTest, HazardPrograms) {
     using namespace rv::test::programs;
     for (const std::vector<uint32_t>* program :
          {&INDEPENDENT_ADDS, &CONSUMER_THREE_BEHIND_PRODUCER, &DEPENDENT_PAIR,
           &CONSUMER_TWO_BEHIND_PRODUCER, &STORE_DATA_DEPENDENCY, &BRANCH_OPERAND_DEPENDENCY,
           &X0_NEVER_STALLS, &TAKEN_BRANCH, &NOT_TAKEN_BRANCH, &TAKEN_BRANCH_TO_NEXT_INSTRUCTION,
-          &JAL_SKIPS_ONE, &CALL_AND_RETURN, &FLUSH_CANCELS_STALL, &COUNTDOWN_LOOP}) {
+          &JAL_SKIPS_ONE, &CALL_AND_RETURN, &FLUSH_CANCELS_STALL, &COUNTDOWN_LOOP,
+          &CONSECUTIVE_WRITES_TO_ONE_REGISTER, &OPERANDS_FROM_TWO_SOURCES,
+          &JALR_BASE_FROM_PREVIOUS_INSTRUCTION}) {
         SCOPED_TRACE(::testing::Message() << "program starting with 0x" << std::hex
                                           << program->front());
-        expect_identical_execution(memory_with_program(*program));
+        expect_identical_execution(memory_with_program(*program), GetParam());
     }
 }
 
-TEST(DifferentialTest, MemoryOrderingPrograms) {
+// Programs that load from 0x100, with a value chosen so a stale operand would
+// change the result.
+TEST_P(DifferentialTest, MemoryOrderingAndLoadPrograms) {
     using namespace rv::test::programs;
     Memory store_then_load = memory_with_program(STORE_THEN_LOAD);
     store_then_load.store32(0x100, 0xAAAAAAAAu);
-    expect_identical_execution(store_then_load);
+    expect_identical_execution(store_then_load, GetParam());
 
-    Memory load_use = memory_with_program(LOAD_USE);
-    load_use.store32(0x100, 21);
-    expect_identical_execution(load_use);
+    for (const auto& [program, loaded_value] :
+         {std::pair{&LOAD_USE, 21u}, std::pair{&LOAD_THEN_STORE_OF_LOADED_VALUE, 0x1234u},
+          std::pair{&LOAD_THEN_BRANCH, 7u}, std::pair{&LOAD_THEN_JALR, 12u},
+          std::pair{&LOAD_TWO_AHEAD_OF_USE, 21u}, std::pair{&ALU_THEN_LOAD_TO_SAME_REGISTER, 21u},
+          std::pair{&LOAD_USE_LOOP, 5u}}) {
+        SCOPED_TRACE(::testing::Message() << "program starting with 0x" << std::hex
+                                          << program->front());
+        Memory memory = memory_with_program(*program);
+        memory.store32(0x100, loaded_value);
+        expect_identical_execution(memory, GetParam());
+    }
 }
 
-TEST(DifferentialTest, StopPrograms) {
+TEST_P(DifferentialTest, StopPrograms) {
     using namespace rv::test::programs;
     for (const std::vector<uint32_t>* program :
          {&STORE_BEHIND_BREAKPOINT, &EXIT_42, &ILLEGAL_AFTER_ADD, &ILLEGAL_ON_WRONG_PATH,
           &LOAD_FAULT, &STORE_FAULT, &MISALIGNED_JUMP_TARGET}) {
         SCOPED_TRACE(::testing::Message() << "program starting with 0x" << std::hex
                                           << program->front());
-        expect_identical_execution(memory_with_program(*program));
+        expect_identical_execution(memory_with_program(*program), GetParam());
     }
-    expect_identical_execution(memory_with_program(FETCH_PAST_END, 8));
-    expect_identical_execution(memory_with_program(FETCH_FAULT_ON_WRONG_PATH, 16));
-    expect_identical_execution(memory_with_program(INDEPENDENT_ADDS), 2);  // misaligned entry
+    expect_identical_execution(memory_with_program(FETCH_PAST_END, 8), GetParam());
+    expect_identical_execution(memory_with_program(FETCH_FAULT_ON_WRONG_PATH, 16), GetParam());
+    expect_identical_execution(memory_with_program(INDEPENDENT_ADDS), GetParam(),
+                               2);  // misaligned entry
 }
 
-TEST(DifferentialTest, UnknownSyscall) {
-    expect_identical_execution(memory_with_program(rv::test::programs::UNKNOWN_SYSCALL));
+TEST_P(DifferentialTest, UnknownSyscall) {
+    expect_identical_execution(memory_with_program(rv::test::programs::UNKNOWN_SYSCALL),
+                               GetParam());
 }

@@ -25,6 +25,7 @@ namespace rv::sim {
         std::string program_path;
         bool show_help = false;
         bool show_version = false;
+        bool forwarding = true;  // --no-forwarding; valid only with --mode pipeline
     };
 
     /**

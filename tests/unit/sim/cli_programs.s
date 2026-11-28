@@ -10,3 +10,5 @@ addi  x10, x0, 0x1ff
 ecall
 jal   x0, 0
 ebreak
+addi  x10, x0, 21
+add   x10, x10, x10

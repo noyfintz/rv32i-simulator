@@ -52,6 +52,16 @@ namespace rv::test::programs {
     constexpr uint32_t JALR_X1_0_X5 = 0x000280e7;     // jalr x1, 0(x5)
     constexpr uint32_t SW_X2_256_X0 = 0x10202023;     // sw x2, 256(x0)
     constexpr uint32_t ADDI_X17_X0_64 = 0x04000893;   // addi x17, x0, 64
+    constexpr uint32_t ADDI_X1_X0_2 = 0x00200093;     // addi x1, x0, 2
+    constexpr uint32_t ADDI_X3_X0_7 = 0x00700193;     // addi x3, x0, 7
+    constexpr uint32_t ADD_X4_X1_X3 = 0x00308233;     // add x4, x1, x3
+    constexpr uint32_t ADDI_X1_X0_12 = 0x00c00093;    // addi x1, x0, 12
+    constexpr uint32_t ADDI_X4_X0_9 = 0x00900213;     // addi x4, x0, 9
+    constexpr uint32_t SW_X1_260_X0 = 0x10102223;     // sw x1, 260(x0)
+    constexpr uint32_t LW_X3_256_X0 = 0x10002183;     // lw x3, 256(x0)
+    constexpr uint32_t ADD_X4_X4_X3 = 0x00320233;     // add x4, x4, x3
+    constexpr uint32_t BNE_X1_X0_NEG12 = 0xfe009ae3;  // bne x1, x0, -12
+    constexpr uint32_t SW_X2_0_X1 = 0x0020a023;       // sw x2, 0(x1)
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -130,4 +140,46 @@ namespace rv::test::programs {
                                                                    EBREAK};
 
     inline const std::vector<uint32_t> UNKNOWN_SYSCALL = {ADDI_X17_X0_64, ECALL};
+
+    // --- Forwarding (memory at 0x100 is initialised by the test where loaded) ---
+
+    inline const std::vector<uint32_t> CONSECUTIVE_WRITES_TO_ONE_REGISTER = {
+        ADDI_X1_X0_1, ADDI_X1_X0_2, ADD_X4_X1_X1, EBREAK};
+
+    inline const std::vector<uint32_t> OPERANDS_FROM_TWO_SOURCES = {ADDI_X1_X0_5, ADDI_X3_X0_7,
+                                                                    ADD_X4_X1_X3, EBREAK};
+
+    // 0: addi x1, x0, 12   4: jalr x0, 0(x1)   8: addi x4, x0, 9   12: ebreak
+    inline const std::vector<uint32_t> JALR_BASE_FROM_PREVIOUS_INSTRUCTION = {
+        ADDI_X1_X0_12, JALR_X0_0_X1, ADDI_X4_X0_9, EBREAK};
+
+    inline const std::vector<uint32_t> LOAD_THEN_STORE_OF_LOADED_VALUE = {LW_X1_256_X0,
+                                                                          SW_X1_260_X0, EBREAK};
+
+    inline const std::vector<uint32_t> LOAD_THEN_BRANCH = {LW_X1_256_X0, BEQ_X1_X0_8,
+                                                           ADDI_X4_X0_9, EBREAK};
+
+    // Memory at 0x100 holds the jump target.
+    inline const std::vector<uint32_t> LOAD_THEN_JALR = {LW_X1_256_X0, JALR_X0_0_X1, ADDI_X4_X0_9,
+                                                         EBREAK};
+
+    inline const std::vector<uint32_t> LOAD_TWO_AHEAD_OF_USE = {LW_X1_256_X0, ADDI_X3_X0_3,
+                                                                ADD_X4_X1_X1, EBREAK};
+
+    // The younger load, not the older addi, must supply x1 to the add.
+    inline const std::vector<uint32_t> ALU_THEN_LOAD_TO_SAME_REGISTER = {
+        ADDI_X1_X0_5, LW_X1_256_X0, ADD_X4_X1_X1, EBREAK};
+
+    // x4 += mem[0x100], three iterations: load-use stalls and taken-branch flushes.
+    inline const std::vector<uint32_t> LOAD_USE_LOOP = {ADDI_X1_X0_3,    LW_X3_256_X0,
+                                                        ADD_X4_X4_X3,    ADDI_X1_X1_NEG1,
+                                                        BNE_X1_X0_NEG12, EBREAK};
+
+    // Memory at 0x100 holds the store address; the data is sp.
+    inline const std::vector<uint32_t> LOAD_THEN_STORE_TO_LOADED_ADDRESS = {LW_X1_256_X0,
+                                                                            SW_X2_0_X1, EBREAK};
+
+    // The add stalls on the load (cycle 4) while the older ebreak is about to stop.
+    inline const std::vector<uint32_t> STALL_BEHIND_STOPPING_INSTRUCTION = {EBREAK, LW_X1_256_X0,
+                                                                            ADD_X2_X1_X1};
 }
