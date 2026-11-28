@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../support/test_programs.hpp"
+#include "rv/predict/branch_predictor.hpp"
 
 // Differential test: the pipeline must leave the same architectural state as
 // the functional simulator (the oracle) after every retired instruction and at
@@ -42,12 +43,21 @@ namespace {
     // pipeline retirement. A stopping instruction does not retire, so at the
     // pipeline's stop the oracle steps once more to reach its own stop.
     // Bounded: a deadlocked pipeline fails instead of hanging.
-    void expect_identical_execution(const Memory& initial_memory, const PipelineConfig config,
+    // One pipeline configuration: forwarding on or off, and a predictor name.
+    struct Setup {
+        bool forwarding;
+        const char* predictor;
+    };
+
+    void expect_identical_execution(const Memory& initial_memory, const Setup setup,
                                     const uint32_t entry_pc = 0) {
         Memory oracle_memory = initial_memory;
         Memory pipeline_memory = initial_memory;
         FunctionalSim oracle(oracle_memory, entry_pc);
-        PipelineSim pipeline(pipeline_memory, entry_pc, config);
+        PipelineConfig config;
+        config.forwarding = setup.forwarding;
+        PipelineSim pipeline(pipeline_memory, entry_pc, config,
+                             rv::predict::make_predictor(setup.predictor));
 
         while (true) {
             ASSERT_LE(pipeline.counters().cycles, 10 * pipeline.instructions_retired() + 100)
@@ -99,14 +109,18 @@ namespace {
     }
 }
 
-// Every case runs on the pipeline with and without forwarding.
-class DifferentialTest : public ::testing::TestWithParam<PipelineConfig> {};
+// Every case runs on the pipeline in all four configurations: forwarding on or
+// off, with the BHT or the not-taken predictor.
+class DifferentialTest : public ::testing::TestWithParam<Setup> {};
 
-INSTANTIATE_TEST_SUITE_P(Pipeline, DifferentialTest,
-                         ::testing::Values(PipelineConfig{true}, PipelineConfig{false}),
-                         [](const ::testing::TestParamInfo<PipelineConfig>& info) {
-                             return info.param.forwarding ? "Forwarding" : "NoForwarding";
-                         });
+INSTANTIATE_TEST_SUITE_P(
+    Pipeline, DifferentialTest,
+    ::testing::Values(Setup{true, "bht"}, Setup{true, "not-taken"}, Setup{false, "bht"},
+                      Setup{false, "not-taken"}),
+    [](const ::testing::TestParamInfo<Setup>& info) {
+        return std::string(info.param.forwarding ? "Forwarding" : "NoForwarding") +
+               (std::string(info.param.predictor) == "bht" ? "Bht" : "NotTaken");
+    });
 
 // --- Benchmark programs ----------------------------------------------------------
 
@@ -132,7 +146,7 @@ TEST_P(DifferentialTest, HazardPrograms) {
           &X0_NEVER_STALLS, &TAKEN_BRANCH, &NOT_TAKEN_BRANCH, &TAKEN_BRANCH_TO_NEXT_INSTRUCTION,
           &JAL_SKIPS_ONE, &CALL_AND_RETURN, &FLUSH_CANCELS_STALL, &COUNTDOWN_LOOP,
           &CONSECUTIVE_WRITES_TO_ONE_REGISTER, &OPERANDS_FROM_TWO_SOURCES,
-          &JALR_BASE_FROM_PREVIOUS_INSTRUCTION}) {
+          &JALR_BASE_FROM_PREVIOUS_INSTRUCTION, &COUNTDOWN_FROM_FIVE, &JUMP_IN_LOOP}) {
         SCOPED_TRACE(::testing::Message() << "program starting with 0x" << std::hex
                                           << program->front());
         expect_identical_execution(memory_with_program(*program), GetParam());
@@ -164,7 +178,7 @@ TEST_P(DifferentialTest, StopPrograms) {
     using namespace rv::test::programs;
     for (const std::vector<uint32_t>* program :
          {&STORE_BEHIND_BREAKPOINT, &EXIT_42, &ILLEGAL_AFTER_ADD, &ILLEGAL_ON_WRONG_PATH,
-          &LOAD_FAULT, &STORE_FAULT, &MISALIGNED_JUMP_TARGET}) {
+          &LOAD_FAULT, &STORE_FAULT, &MISALIGNED_JUMP_TARGET, &BRANCH_BEHIND_STOP}) {
         SCOPED_TRACE(::testing::Message() << "program starting with 0x" << std::hex
                                           << program->front());
         expect_identical_execution(memory_with_program(*program), GetParam());
