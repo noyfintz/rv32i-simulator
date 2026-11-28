@@ -51,6 +51,16 @@ TEST(BhtPredictorTest, CounterSaturatesAtStronglyNotTaken) {
     EXPECT_EQ(predictor.predict_next_pc(BRANCH_PC), TARGET);
 }
 
+TEST(BhtPredictorTest, NotTakenOutcomePreservesAnExistingBtbEntry) {
+    // After 1 -> 2 -> 3 and one not-taken (3 -> 2) the counter still predicts
+    // taken, so the target can only come from the preserved BTB entry.
+    BhtPredictor predictor;
+    predictor.update(branch(true));
+    predictor.update(branch(true));
+    predictor.update(branch(false));
+    EXPECT_EQ(predictor.predict_next_pc(BRANCH_PC), TARGET);
+}
+
 TEST(BhtPredictorTest, NotTakenOutcomesTrainTheCounterWithoutInsertingIntoTheBtb) {
     BhtPredictor predictor;
     predictor.update(branch(false));  // counter 1 -> 0, no BTB entry
