@@ -26,7 +26,16 @@ namespace rv::sim {
         // the run, so it is not necessarily the number of extra cycles the
         // program took.
         uint64_t stall_cycles = 0;
-        uint64_t flushes = 0;       // fetch redirects (each squashes up to two instructions)
+        // Redirects in EX (mispredicted next PC), each squashing up to two
+        // instructions. Includes a redirect by an instruction that never
+        // retires because an older one stops the run.
+        uint64_t flushes = 0;
+        // Retired instructions only, counted in WB. A misprediction is a
+        // predicted next PC (chosen in IF) that differs from the resolved one.
+        uint64_t branches = 0;  // conditional branches
+        uint64_t branch_mispredictions = 0;
+        uint64_t jumps = 0;  // JAL and JALR
+        uint64_t jump_mispredictions = 0;
     };
 
     /**

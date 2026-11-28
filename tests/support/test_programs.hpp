@@ -195,4 +195,7 @@ namespace rv::test::programs {
     inline const std::vector<uint32_t> JUMP_IN_LOOP = {ADDI_X1_X0_3,    JAL_X0_8,
                                                        ADDI_X4_X0_9,    ADDI_X1_X1_NEG1,
                                                        BNE_X1_X0_NEG12, EBREAK};
+
+    // The beq redirects in EX (cycle 4) but never retires: the ebreak stops first.
+    inline const std::vector<uint32_t> BRANCH_BEHIND_STOP = {EBREAK, BEQ_X0_X0_8};
 }

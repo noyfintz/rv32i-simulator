@@ -232,3 +232,7 @@ addi  x4, x0, 9
 addi  x1, x1, -1
 bne   x1, x0, -12
 ebreak
+
+# BRANCH_BEHIND_STOP
+ebreak
+beq   x0, x0, 8

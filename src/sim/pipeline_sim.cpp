@@ -123,8 +123,8 @@ namespace rv::sim {
             }
             const std::optional<predict::ControlKind> kind = control_kind(resolved.instr.op);
             if (kind) {
-                const bool taken =
-                    *kind != predict::ControlKind::ConditionalBranch || resolved.result.branch_taken;
+                const bool taken = *kind != predict::ControlKind::ConditionalBranch ||
+                                   resolved.result.branch_taken;
                 predictor.update({resolved.instr.pc, *kind, taken, resolved.result.next_pc});
             }
         }
@@ -248,6 +248,15 @@ namespace rv::sim {
         }
         pc_ = result.next_pc;
         ++instructions_retired_;
+        if (const std::optional<predict::ControlKind> kind = control_kind(instr.op)) {
+            if (*kind == predict::ControlKind::ConditionalBranch) {
+                ++counters_.branches;
+                counters_.branch_mispredictions += retiring.mispredicted ? 1 : 0;
+            } else {
+                ++counters_.jumps;
+                counters_.jump_mispredictions += retiring.mispredicted ? 1 : 0;
+            }
+        }
         return std::nullopt;
     }
 

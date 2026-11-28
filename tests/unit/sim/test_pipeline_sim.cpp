@@ -1170,3 +1170,69 @@ TEST(PipelineSimTest, SplitRunsWithTheBhtPredictorMatchAnUninterruptedRun) {
     expect_same_architectural_state(split, split_memory, direct, direct_memory);
     expect_same_latches(split, direct);
 }
+
+// --- Prediction statistics (retired instructions, counted in WB) ------------------
+
+TEST(PipelineSimTest, CountsRetiredBranchesAndMispredictionsForEachPredictor) {
+    Memory bht_memory;
+    load_program(bht_memory, COUNTDOWN_FROM_FIVE);
+    PipelineSim bht(bht_memory);
+    ASSERT_TRUE(run_cycles(bht, 26).has_value());
+    EXPECT_EQ(bht.counters().branches, 5u);
+    EXPECT_EQ(bht.counters().branch_mispredictions, 2u);  // first execution and loop exit
+    EXPECT_EQ(bht.counters().jumps, 0u);
+
+    Memory baseline_memory;
+    load_program(baseline_memory, COUNTDOWN_FROM_FIVE);
+    PipelineSim baseline(baseline_memory, 0, PipelineConfig{}, not_taken());
+    ASSERT_TRUE(run_cycles(baseline, 30).has_value());
+    EXPECT_EQ(baseline.counters().branches, 5u);
+    EXPECT_EQ(baseline.counters().branch_mispredictions, 4u);  // every taken bne
+}
+
+TEST(PipelineSimTest, CountsRetiredJumpsAndMispredictionsSeparately) {
+    Memory bht_memory;
+    load_program(bht_memory, JUMP_IN_LOOP);
+    PipelineSim bht(bht_memory);
+    ASSERT_TRUE(run_cycles(bht, 21).has_value());
+    EXPECT_EQ(bht.counters().jumps, 3u);
+    EXPECT_EQ(bht.counters().jump_mispredictions, 1u);  // first execution only
+    EXPECT_EQ(bht.counters().branches, 3u);
+    EXPECT_EQ(bht.counters().branch_mispredictions, 2u);
+
+    Memory baseline_memory;
+    load_program(baseline_memory, JUMP_IN_LOOP);
+    PipelineSim baseline(baseline_memory, 0, PipelineConfig{}, not_taken());
+    ASSERT_TRUE(run_cycles(baseline, 30).has_value());
+    EXPECT_EQ(baseline.counters().jumps, 3u);
+    EXPECT_EQ(baseline.counters().jump_mispredictions, 3u);
+    EXPECT_EQ(baseline.counters().branch_mispredictions, 2u);
+}
+
+TEST(PipelineSimTest, PredictionStatisticsCountOnlyRetiredControlInstructions) {
+    // A redirect behind a stopping instruction is a flush but not a retired
+    // misprediction.
+    Memory behind_stop_memory;
+    load_program(behind_stop_memory, BRANCH_BEHIND_STOP);
+    PipelineSim behind_stop(behind_stop_memory);
+    ASSERT_TRUE(run_cycles(behind_stop, 5).has_value());
+    EXPECT_EQ(behind_stop.counters().flushes, 1u);
+    EXPECT_EQ(behind_stop.counters().branches, 0u);
+    EXPECT_EQ(behind_stop.counters().branch_mispredictions, 0u);
+
+    // A trapping jump does not retire.
+    Memory trap_memory;
+    load_program(trap_memory, MISALIGNED_JUMP_TARGET);
+    PipelineSim trap(trap_memory);
+    ASSERT_TRUE(run_cycles(trap, 10).has_value());
+    EXPECT_EQ(trap.counters().jumps, 0u);
+
+    // A mispredicted non-control instruction is a flush but neither a branch nor a jump.
+    Memory scripted_memory(64);
+    load_program(scripted_memory, INDEPENDENT_ADDS);
+    PipelineSim scripted(scripted_memory, 0, PipelineConfig{},
+                         std::make_unique<ScriptedPredictor>(0, 0x1000));
+    ASSERT_TRUE(run_cycles(scripted, 11).has_value());
+    EXPECT_EQ(scripted.counters().flushes, 1u);
+    EXPECT_EQ(scripted.counters().branches + scripted.counters().jumps, 0u);
+}
