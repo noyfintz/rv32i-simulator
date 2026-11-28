@@ -15,10 +15,13 @@ include(GoogleTest)
 
 # Adds a GoogleTest executable linked against the core library and registers
 # each of its test cases with CTest. Extra arguments go to gtest_discover_tests.
+# Discovery runs each new executable once at build time; the default 5 s limit
+# was exceeded under parallel builds on macOS, so it is raised to 30 s. This
+# does not change the execution timeout of any test.
 function(rv_add_test test_name source_file)
     add_executable(${test_name} ${source_file})
     target_link_libraries(${test_name} PRIVATE rv_core rv_warnings gtest_main)
-    gtest_discover_tests(${test_name} ${ARGN})
+    gtest_discover_tests(${test_name} DISCOVERY_TIMEOUT 30 ${ARGN})
 endfunction()
 
 rv_add_test(test_decoder unit/isa/test_decoder.cpp)
