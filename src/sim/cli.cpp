@@ -2,9 +2,32 @@
 
 #include <limits>
 
+#include "rv/io/loader.hpp"
+#include "rv/version.hpp"
+
 namespace rv::sim {
     namespace {
         constexpr uint64_t MAX_MEMORY_SIZE = uint64_t{1} << 32;
+
+        // A guest may also exit with 1; the stderr line disambiguates.
+        constexpr int EXIT_STATUS_ABNORMAL_STOP = 1;
+        constexpr int EXIT_STATUS_USAGE_OR_LOAD_ERROR = 2;
+
+        constexpr const char* USAGE =
+            "usage: rv32i_simulator [options] <program.bin>\n"
+            "\n"
+            "Runs a flat RV32I binary loaded at address 0 (ELF is not supported).\n"
+            "\n"
+            "options:\n"
+            "  --mode functional       execution back-end (default: functional)\n"
+            "  --max-instructions N    instruction limit (default: 100000000)\n"
+            "  --memory-size BYTES     guest memory size, at most 4 GiB (default: 1048576)\n"
+            "  --help                  print this help\n"
+            "  --version               print the version\n"
+            "\n"
+            "Numbers are decimal or 0x-prefixed hex.\n"
+            "Exit status: the guest's exit code & 0xFF; 1 if the program stopped\n"
+            "abnormally (trap, fault, instruction limit); 2 for usage or load errors.\n";
 
         int digit_value(const char character, const uint32_t base) {
             int value = -1;
@@ -92,5 +115,41 @@ namespace rv::sim {
             throw UsageError("missing program file");
         }
         return options;
+    }
+
+    int run_cli(const std::vector<std::string>& arguments, std::ostream& out, std::ostream& err) {
+        CliOptions options;
+        try {
+            options = parse_cli(arguments);
+        } catch (const UsageError& error) {
+            err << "error: " << error.what() << "\n" << "try 'rv32i_simulator --help'\n";
+            return EXIT_STATUS_USAGE_OR_LOAD_ERROR;
+        }
+
+        if (options.show_help) {
+            out << USAGE;
+            return 0;
+        }
+        if (options.show_version) {
+            out << "rv32i_simulator " << version() << "\n";
+            return 0;
+        }
+
+        mem::Memory memory(options.memory_size);
+        io::LoadedProgram program;
+        try {
+            program = io::load_flat_binary(memory, options.program_path);
+        } catch (const io::LoadError& error) {
+            err << "error: " << error.what() << "\n";
+            return EXIT_STATUS_USAGE_OR_LOAD_ERROR;
+        }
+
+        FunctionalSim sim(memory, program.entry_pc);
+        const StopInfo stop = sim.run(options.max_instructions);
+        err << describe(stop) << "; " << sim.instructions_retired() << " instructions retired\n";
+        if (stop.reason == StopReason::Exit) {
+            return static_cast<int>(stop.exit_code & 0xFFu);  // POSIX exit statuses are 8-bit
+        }
+        return EXIT_STATUS_ABNORMAL_STOP;
     }
 }

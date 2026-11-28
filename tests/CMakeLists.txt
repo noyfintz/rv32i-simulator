@@ -29,3 +29,7 @@ rv_add_test(test_memory unit/mem/test_memory.cpp)
 rv_add_test(test_functional_sim unit/sim/test_functional_sim.cpp)
 rv_add_test(test_loader unit/io/test_loader.cpp)
 rv_add_test(test_cli unit/sim/test_cli.cpp)
+
+# Smoke test of the real executable (run_cli itself is covered by test_cli).
+add_test(NAME cli_prints_version COMMAND rv32i_simulator --version)
+set_tests_properties(cli_prints_version PROPERTIES PASS_REGULAR_EXPRESSION "^rv32i_simulator ")

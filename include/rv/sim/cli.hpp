@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,4 +34,13 @@ namespace rv::sim {
      * program path is required unless --help or --version is given.
      */
     CliOptions parse_cli(const std::vector<std::string>& arguments);
+
+    /**
+     * Parses the arguments, loads the program and runs it. Returns the process
+     * exit status: the guest's exit code & 0xFF on Exit; 1 for any other stop
+     * (trap, fault, instruction limit); 2 for usage and load errors. Help and
+     * version text go to out; diagnostics go to err, keeping out free for
+     * future guest output.
+     */
+    int run_cli(const std::vector<std::string>& arguments, std::ostream& out, std::ostream& err);
 }
