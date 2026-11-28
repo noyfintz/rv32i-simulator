@@ -70,3 +70,51 @@ ebreak
 lw    x1, 256(x0)
 add   x2, x1, x1
 ebreak
+
+# TAKEN_BRANCH
+beq   x0, x0, 8
+addi  x2, x0, 9
+addi  x3, x0, 3
+ebreak
+
+# NOT_TAKEN_BRANCH
+bne   x0, x0, 8
+addi  x2, x0, 9
+ebreak
+
+# TAKEN_BRANCH_TO_NEXT_INSTRUCTION
+beq   x0, x0, 4
+addi  x2, x0, 9
+ebreak
+
+# JAL_SKIPS_ONE
+jal   x1, 8
+addi  x2, x0, 9
+ebreak
+
+# CALL_AND_RETURN
+jal   x1, 12
+addi  x10, x10, 1
+ebreak
+addi  x10, x0, 41
+jalr  x0, 0(x1)
+
+# ILLEGAL_ON_WRONG_PATH
+jal   x0, 8
+.word 0xffffffff
+ebreak
+
+# FLUSH_CANCELS_STALL
+addi  x1, x0, 5
+beq   x0, x0, 8
+add   x2, x1, x1
+addi  x3, x0, 3
+ebreak
+
+# COUNTDOWN_LOOP
+addi  x1, x0, 3
+addi  x2, x0, 0
+add   x2, x2, x1
+addi  x1, x1, -1
+bne   x1, x0, -8
+ebreak

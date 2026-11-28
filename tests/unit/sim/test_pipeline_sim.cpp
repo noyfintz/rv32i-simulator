@@ -358,3 +358,140 @@ TEST(PipelineSimTest, LoadedValueIsAvailableAfterTheLoadWritesBack) {
     EXPECT_EQ(sim.registers().read(2), 42u);
     EXPECT_EQ(sim.counters().stall_cycles, 2u);
 }
+
+// --- Control flow: predict not-taken, redirect from EX ---------------------------
+// A redirect (resolved next PC != pc + 4) squashes the two younger instructions
+// (in ID and being fetched): a two-cycle penalty.
+
+TEST(PipelineSimTest, TakenBranchRedirectsAndCostsTwoCycles) {
+    Memory memory;
+    load_program(memory, TAKEN_BRANCH);
+    PipelineSim sim(memory);
+    const uint32_t initial_x2 = sim.registers().read(2);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 9);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 12u);
+    EXPECT_EQ(sim.registers().read(2), initial_x2);  // skipped
+    EXPECT_EQ(sim.registers().read(3), 3u);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+}
+
+TEST(PipelineSimTest, NotTakenBranchCostsNothing) {
+    Memory memory;
+    load_program(memory, NOT_TAKEN_BRANCH);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(sim.registers().read(2), 9u);
+    EXPECT_EQ(sim.counters().flushes, 0u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u);
+}
+
+TEST(PipelineSimTest, TakenBranchToTheNextInstructionDoesNotFlush) {
+    Memory memory;
+    load_program(memory, TAKEN_BRANCH_TO_NEXT_INSTRUCTION);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(sim.registers().read(2), 9u);
+    EXPECT_EQ(sim.counters().flushes, 0u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u);
+}
+
+TEST(PipelineSimTest, JalRedirectsAndWritesTheLinkRegister) {
+    Memory memory;
+    load_program(memory, JAL_SKIPS_ONE);
+    PipelineSim sim(memory);
+    const uint32_t initial_x2 = sim.registers().read(2);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 8);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(sim.registers().read(1), 4u);
+    EXPECT_EQ(sim.registers().read(2), initial_x2);  // skipped
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 8u);
+}
+
+TEST(PipelineSimTest, CallAndReturnThroughTheLinkRegister) {
+    Memory memory;
+    load_program(memory, CALL_AND_RETURN);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 13);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(sim.registers().read(1), 4u);
+    EXPECT_EQ(sim.registers().read(A0), 42u);
+    EXPECT_EQ(sim.instructions_retired(), 4u);
+    EXPECT_EQ(sim.counters().flushes, 2u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 13u);
+}
+
+TEST(PipelineSimTest, IllegalInstructionOnTheWrongPathNeverStops) {
+    Memory memory;
+    load_program(memory, ILLEGAL_ON_WRONG_PATH);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 8);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 8u);
+    EXPECT_EQ(sim.instructions_retired(), 1u);
+}
+
+TEST(PipelineSimTest, RedirectSquashesAStalledYoungerInstruction) {
+    Memory memory;
+    load_program(memory, FLUSH_CANCELS_STALL);
+    PipelineSim sim(memory);
+    const uint32_t initial_x2 = sim.registers().read(2);
+
+    ASSERT_TRUE(run_cycles(sim, 10).has_value());
+    EXPECT_EQ(sim.registers().read(2), initial_x2);  // squashed while it would have stalled
+    EXPECT_EQ(sim.registers().read(3), 3u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 10u);
+}
+
+TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRun) {
+    Memory whole_memory;
+    load_program(whole_memory, COUNTDOWN_LOOP);
+    PipelineSim whole(whole_memory);
+    const StopInfo whole_stop = whole.run();
+    ASSERT_EQ(whole_stop.reason, StopReason::Breakpoint);
+    ASSERT_EQ(whole.registers().read(2), 6u);
+    ASSERT_GT(whole.counters().stall_cycles, 0u);
+    ASSERT_GT(whole.counters().flushes, 0u);
+
+    for (const std::vector<uint64_t>& limits :
+         {std::vector<uint64_t>(12, 1), {4, 3, 100}, {10, 1, 1}}) {
+        Memory split_memory;
+        load_program(split_memory, COUNTDOWN_LOOP);
+        PipelineSim split(split_memory);
+        StopInfo split_stop;
+        for (const uint64_t limit : limits) {
+            split_stop = split.run(limit);
+        }
+        EXPECT_EQ(split_stop.reason, whole_stop.reason);
+        EXPECT_EQ(split_stop.pc, whole_stop.pc);
+        expect_same_architectural_state(split, split_memory, whole, whole_memory);
+    }
+
+    Memory direct_memory;
+    load_program(direct_memory, COUNTDOWN_LOOP);
+    PipelineSim direct(direct_memory);
+    ASSERT_EQ(direct.run(7).reason, StopReason::InstructionLimit);
+    Memory split_memory;
+    load_program(split_memory, COUNTDOWN_LOOP);
+    PipelineSim split(split_memory);
+    ASSERT_EQ(split.run(2).reason, StopReason::InstructionLimit);
+    ASSERT_EQ(split.run(5).reason, StopReason::InstructionLimit);
+    expect_same_architectural_state(split, split_memory, direct, direct_memory);
+    expect_same_latches(split, direct);
+}

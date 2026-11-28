@@ -98,6 +98,21 @@ namespace rv::sim {
         timing::PipelineState next;
         next.mem_wb = memory_stage(current.ex_mem, memory_);
         next.ex_mem = execute_stage(current.id_ex);
+        // Fetch predicts pc + 4. A resolved next PC that differs redirects fetch
+        // and squashes the two younger instructions; that takes priority over a
+        // stall of the (squashed) instruction in ID. A trapping instruction does
+        // not redirect: it stops in WB before anything younger can commit.
+        const timing::ExMem& resolved = next.ex_mem;
+        if (resolved.valid && resolved.result.trap == arch::Trap::None &&
+            resolved.result.next_pc != resolved.instr.pc + 4) {
+            next.id_ex = timing::IdEx{};
+            next.if_id = timing::IfId{};
+            next.fetch_pc = resolved.result.next_pc;
+            ++counters_.flushes;
+            state_ = next;
+            return std::nullopt;
+        }
+
         next.id_ex = decode_stage(current.if_id, registers_);
         if (next.id_ex.valid && must_stall(next.id_ex.instr, current)) {
             // Hold IF/ID and the fetch PC; send a bubble into EX.

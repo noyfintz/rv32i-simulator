@@ -26,6 +26,20 @@ namespace rv::test::programs {
     constexpr uint32_t BEQ_X1_X0_8 = 0x00008463;      // beq x1, x0, 8
     constexpr uint32_t ADDI_X2_X0_9 = 0x00900113;     // addi x2, x0, 9
     constexpr uint32_t LW_X1_256_X0 = 0x10002083;     // lw x1, 256(x0)
+    constexpr uint32_t BEQ_X0_X0_8 = 0x00000463;      // beq x0, x0, 8
+    constexpr uint32_t BNE_X0_X0_8 = 0x00001463;      // bne x0, x0, 8
+    constexpr uint32_t BEQ_X0_X0_4 = 0x00000263;      // beq x0, x0, 4
+    constexpr uint32_t JAL_X1_8 = 0x008000ef;         // jal x1, 8
+    constexpr uint32_t JAL_X0_8 = 0x0080006f;         // jal x0, 8
+    constexpr uint32_t JAL_X1_12 = 0x00c000ef;        // jal x1, 12
+    constexpr uint32_t ADDI_X10_X10_1 = 0x00150513;   // addi x10, x10, 1
+    constexpr uint32_t ADDI_X10_X0_41 = 0x02900513;   // addi x10, x0, 41
+    constexpr uint32_t JALR_X0_0_X1 = 0x00008067;     // jalr x0, 0(x1)
+    constexpr uint32_t ADDI_X1_X0_3 = 0x00300093;     // addi x1, x0, 3
+    constexpr uint32_t ADDI_X2_X0_0 = 0x00000113;     // addi x2, x0, 0
+    constexpr uint32_t ADD_X2_X2_X1 = 0x00110133;     // add x2, x2, x1
+    constexpr uint32_t ADDI_X1_X1_NEG1 = 0xfff08093;  // addi x1, x1, -1
+    constexpr uint32_t BNE_X1_X0_NEG8 = 0xfe009ce3;   // bne x1, x0, -8
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -57,4 +71,29 @@ namespace rv::test::programs {
 
     // Memory at 0x100 must be initialised by the test.
     inline const std::vector<uint32_t> LOAD_USE = {LW_X1_256_X0, ADD_X2_X1_X1, EBREAK};
+
+    inline const std::vector<uint32_t> TAKEN_BRANCH = {BEQ_X0_X0_8, ADDI_X2_X0_9, ADDI_X3_X0_3,
+                                                       EBREAK};
+
+    inline const std::vector<uint32_t> NOT_TAKEN_BRANCH = {BNE_X0_X0_8, ADDI_X2_X0_9, EBREAK};
+
+    inline const std::vector<uint32_t> TAKEN_BRANCH_TO_NEXT_INSTRUCTION = {BEQ_X0_X0_4,
+                                                                           ADDI_X2_X0_9, EBREAK};
+
+    inline const std::vector<uint32_t> JAL_SKIPS_ONE = {JAL_X1_8, ADDI_X2_X0_9, EBREAK};
+
+    // 0: jal x1, 12   4: addi x10, x10, 1   8: ebreak   12: addi x10, x0, 41   16: jalr x0, 0(x1)
+    inline const std::vector<uint32_t> CALL_AND_RETURN = {JAL_X1_12, ADDI_X10_X10_1, EBREAK,
+                                                          ADDI_X10_X0_41, JALR_X0_0_X1};
+
+    inline const std::vector<uint32_t> ILLEGAL_ON_WRONG_PATH = {JAL_X0_8, ALL_ONES, EBREAK};
+
+    // The add (wrong path) depends on the addi still in MEM when the branch redirects.
+    inline const std::vector<uint32_t> FLUSH_CANCELS_STALL = {ADDI_X1_X0_5, BEQ_X0_X0_8,
+                                                              ADD_X2_X1_X1, ADDI_X3_X0_3, EBREAK};
+
+    // x2 = 3 + 2 + 1
+    inline const std::vector<uint32_t> COUNTDOWN_LOOP = {ADDI_X1_X0_3,    ADDI_X2_X0_0,
+                                                         ADD_X2_X2_X1,    ADDI_X1_X1_NEG1,
+                                                         BNE_X1_X0_NEG8, EBREAK};
 }
