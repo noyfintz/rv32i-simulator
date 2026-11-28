@@ -12,14 +12,15 @@ checked instruction by instruction against a functional reference simulator.
 ## Motivation
 
 After studying computer architecture during my Computer Science degree,
-I wanted to get a better understanding of how processors work by building a simulator
-from scratch.
+I wanted to get a better understanding of processor microarchitecture
+by building a RISC-V simulator from scratch.
 
 I am particularly interested in how pipelining, data forwarding, hazard handling,
-and branch prediction affect processor performance.
+and branch prediction affect processor performance in practice.
 
-I started with a functional simulator to use as a reference model for checking
-the correctness of the pipeline.
+I started by building a functional simulator and then moved on to the five-stage
+pipeline. This gave me a way to check that the pipeline was working correctly
+while experimenting with different techniques to improve its performance.
 
 ## Features
 
