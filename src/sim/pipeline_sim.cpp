@@ -4,6 +4,7 @@
 #include "rv/isa/decoder.hpp"
 #include "rv/sim/environment.hpp"
 #include "rv/sim/memory_access.hpp"
+#include "rv/timing/hazard_unit.hpp"
 
 namespace rv::sim {
     namespace {
@@ -40,21 +41,6 @@ namespace rv::sim {
             decoded.rs1_value = registers.read(decoded.instr.rs1);
             decoded.rs2_value = registers.read(decoded.instr.rs2);
             return decoded;
-        }
-
-        // Relies on decoder invariants: register fields an instruction does not
-        // use are 0, and formats without rd have rd == 0, so x0 never creates a
-        // dependency and nothing stalls on a field that is not read.
-        bool depends_on(const isa::DecodedInstr& consumer, const isa::DecodedInstr& producer) {
-            return producer.rd != 0 &&
-                   (consumer.rs1 == producer.rd || consumer.rs2 == producer.rd);
-        }
-
-        // No forwarding: a consumer in ID waits while its producer is in EX or
-        // MEM. A producer in WB needs no stall (WB writes before ID reads).
-        bool must_stall(const isa::DecodedInstr& consumer, const timing::PipelineState& current) {
-            return (current.id_ex.valid && depends_on(consumer, current.id_ex.instr)) ||
-                   (current.ex_mem.valid && depends_on(consumer, current.ex_mem.instr));
         }
 
         timing::ExMem execute_stage(const timing::IdEx& decoded) {
@@ -142,7 +128,8 @@ namespace rv::sim {
 
         next.id_ex = decode_stage(current.if_id, registers_);
         next.fetch_suspended = current.fetch_suspended;
-        if (next.id_ex.valid && must_stall(next.id_ex.instr, current)) {
+        if (next.id_ex.valid &&
+            timing::interlock_hazard(next.id_ex.instr, current.id_ex, current.ex_mem)) {
             // Hold IF/ID and the fetch PC; send a bubble into EX.
             next.id_ex = timing::IdEx{};
             next.if_id = current.if_id;
