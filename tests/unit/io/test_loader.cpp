@@ -2,23 +2,17 @@
 #include "rv/io/loader.hpp"
 
 #include <cstdint>
-#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "../../support/temp_file.hpp"
+
 using namespace rv::io;
 using rv::mem::Memory;
+using rv::test::TempFile;
 
 namespace {
-    std::string write_temp_file(const std::string& name, const std::vector<uint8_t>& bytes) {
-        const std::string path = ::testing::TempDir() + name;
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(bytes.data()),
-                   static_cast<std::streamsize>(bytes.size()));
-        return path;
-    }
-
     template <typename Load>
     std::optional<LoadError> capture_load_error(Load&& load) {
         try {
@@ -100,10 +94,11 @@ TEST(LoaderTest, ElfImageIsRejectedAndMemoryUnchanged) {
 
 TEST(LoaderTest, LoadsBinaryFileByteForByte) {
     const std::vector<uint8_t> image = {0x93, 0x00, 0x50, 0x00, 0x73, 0x00};
-    const std::string path = write_temp_file("loader_test_program.bin", image);
+    const TempFile file;
+    file.write(image);
     Memory memory(64);
 
-    const LoadedProgram program = load_flat_binary(memory, path);
+    const LoadedProgram program = load_flat_binary(memory, file.path());
     EXPECT_EQ(program.entry_pc, 0u);
     EXPECT_EQ(program.size_bytes, image.size());
     EXPECT_EQ(std::vector<uint8_t>(memory.bytes().begin(), memory.bytes().begin() + 6), image);
@@ -111,19 +106,20 @@ TEST(LoaderTest, LoadsBinaryFileByteForByte) {
 
 TEST(LoaderTest, MissingFileIsRejectedWithItsPath) {
     Memory memory(64);
-    const std::string path = ::testing::TempDir() + "loader_test_missing.bin";
-    const auto error = capture_load_error([&] { load_flat_binary(memory, path); });
+    const TempFile missing;  // never written, so the file does not exist
+    const auto error = capture_load_error([&] { load_flat_binary(memory, missing.path()); });
     ASSERT_TRUE(error.has_value());
-    EXPECT_TRUE(contains(error->what(), path)) << error->what();
+    EXPECT_TRUE(contains(error->what(), missing.path())) << error->what();
 }
 
 TEST(LoaderTest, FileLargerThanMemoryIsRejected) {
-    const std::string path = write_temp_file("loader_test_large.bin", std::vector<uint8_t>(65, 1));
+    const TempFile file;
+    file.write(std::vector<uint8_t>(65, 1));
     Memory memory(64);
     const std::vector<uint8_t> before = memory.bytes();
 
-    const auto error = capture_load_error([&] { load_flat_binary(memory, path); });
+    const auto error = capture_load_error([&] { load_flat_binary(memory, file.path()); });
     ASSERT_TRUE(error.has_value());
-    EXPECT_TRUE(contains(error->what(), path)) << error->what();
+    EXPECT_TRUE(contains(error->what(), file.path())) << error->what();
     EXPECT_EQ(memory.bytes(), before);
 }
