@@ -43,7 +43,10 @@ namespace rv::sim {
             return decoded;
         }
 
-        timing::ExMem execute_stage(const timing::IdEx& decoded) {
+        // With forwarding, each operand read in ID is replaced by the newer
+        // value in EX/MEM or MEM/WB when one of them produces that register.
+        timing::ExMem execute_stage(const timing::IdEx& decoded, const timing::ExMem& ex_mem,
+                                    const timing::MemWb& mem_wb, const bool forwarding) {
             timing::ExMem executed;
             if (!decoded.valid) {
                 return executed;
@@ -51,10 +54,20 @@ namespace rv::sim {
             executed.valid = true;
             executed.instr = decoded.instr;
             executed.fetch_fault = decoded.fetch_fault;
-            if (!decoded.fetch_fault) {
-                executed.result =
-                    arch::execute(decoded.instr, decoded.rs1_value, decoded.rs2_value);
+            if (decoded.fetch_fault) {
+                return executed;
             }
+            uint32_t rs1_value = decoded.rs1_value;
+            uint32_t rs2_value = decoded.rs2_value;
+            if (forwarding) {
+                rs1_value = timing::forwarded_operand(
+                    timing::forward_source(decoded.instr.rs1, ex_mem, mem_wb), rs1_value, ex_mem,
+                    mem_wb);
+                rs2_value = timing::forwarded_operand(
+                    timing::forward_source(decoded.instr.rs2, ex_mem, mem_wb), rs2_value, ex_mem,
+                    mem_wb);
+            }
+            executed.result = arch::execute(decoded.instr, rs1_value, rs2_value);
             return executed;
         }
 
@@ -91,8 +104,9 @@ namespace rv::sim {
         }
     }
 
-    PipelineSim::PipelineSim(mem::Memory& memory, const uint32_t entry_pc)
-        : memory_(memory), pc_(entry_pc) {
+    PipelineSim::PipelineSim(mem::Memory& memory, const uint32_t entry_pc,
+                             const PipelineConfig config)
+        : memory_(memory), config_(config), pc_(entry_pc) {
         registers_.write(SP, initial_stack_pointer(memory.size()));
         state_.fetch_pc = entry_pc;
     }
@@ -113,7 +127,8 @@ namespace rv::sim {
 
         timing::PipelineState next;
         next.mem_wb = memory_stage(current.ex_mem, memory_);
-        next.ex_mem = execute_stage(current.id_ex);
+        next.ex_mem =
+            execute_stage(current.id_ex, current.ex_mem, current.mem_wb, config_.forwarding);
 
         // A redirect squashes the two younger instructions (in ID and being
         // fetched), including a stalled one or a fetch-fault token, and resumes
@@ -128,8 +143,12 @@ namespace rv::sim {
 
         next.id_ex = decode_stage(current.if_id, registers_);
         next.fetch_suspended = current.fetch_suspended;
-        if (next.id_ex.valid &&
-            timing::interlock_hazard(next.id_ex.instr, current.id_ex, current.ex_mem)) {
+        const bool stall =
+            next.id_ex.valid &&
+            (config_.forwarding
+                 ? timing::load_use_hazard(next.id_ex.instr, current.id_ex)
+                 : timing::interlock_hazard(next.id_ex.instr, current.id_ex, current.ex_mem));
+        if (stall) {
             // Hold IF/ID and the fetch PC; send a bubble into EX.
             next.id_ex = timing::IdEx{};
             next.if_id = current.if_id;

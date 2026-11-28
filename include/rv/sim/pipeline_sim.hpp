@@ -9,6 +9,13 @@
 #include "rv/timing/pipeline_registers.hpp"
 
 namespace rv::sim {
+    struct PipelineConfig {
+        // true: EX/MEM->EX and MEM/WB->EX forwarding, one-cycle load-use stall.
+        // false: the no-forwarding baseline (wait in ID until the producer
+        // writes back).
+        bool forwarding = true;
+    };
+
     struct PipelineCounters {
         uint64_t cycles = 0;
         uint64_t stall_cycles = 0;  // cycles in which ID held its instruction
@@ -38,7 +45,8 @@ namespace rv::sim {
      */
     class PipelineSim {
     public:
-        explicit PipelineSim(mem::Memory& memory, uint32_t entry_pc = 0);
+        explicit PipelineSim(mem::Memory& memory, uint32_t entry_pc = 0,
+                             PipelineConfig config = {});
 
         // Advances one clock cycle. Returns nullopt while running, otherwise
         // why the simulator halted. Once halted, returns the same StopInfo
@@ -57,12 +65,14 @@ namespace rv::sim {
         const arch::RegisterFile& registers() const { return registers_; }
         const PipelineCounters& counters() const { return counters_; }
         const timing::PipelineState& state() const { return state_; }
+        const PipelineConfig& config() const { return config_; }
 
     private:
         std::optional<StopInfo> write_back(const timing::MemWb& retiring);
         StopInfo halt(const StopInfo& stop);
 
         mem::Memory& memory_;
+        PipelineConfig config_;
         arch::RegisterFile registers_;
         timing::PipelineState state_;
         uint32_t pc_;

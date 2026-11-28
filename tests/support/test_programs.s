@@ -151,3 +151,58 @@ ebreak
 # UNKNOWN_SYSCALL
 addi  x17, x0, 64
 ecall
+
+# CONSECUTIVE_WRITES_TO_ONE_REGISTER
+addi  x1, x0, 1
+addi  x1, x0, 2
+add   x4, x1, x1
+ebreak
+
+# OPERANDS_FROM_TWO_SOURCES
+addi  x1, x0, 5
+addi  x3, x0, 7
+add   x4, x1, x3
+ebreak
+
+# JALR_BASE_FROM_PREVIOUS_INSTRUCTION
+addi  x1, x0, 12
+jalr  x0, 0(x1)
+addi  x4, x0, 9
+ebreak
+
+# LOAD_THEN_STORE_OF_LOADED_VALUE
+lw    x1, 256(x0)
+sw    x1, 260(x0)
+ebreak
+
+# LOAD_THEN_BRANCH
+lw    x1, 256(x0)
+beq   x1, x0, 8
+addi  x4, x0, 9
+ebreak
+
+# LOAD_THEN_JALR
+lw    x1, 256(x0)
+jalr  x0, 0(x1)
+addi  x4, x0, 9
+ebreak
+
+# LOAD_TWO_AHEAD_OF_USE
+lw    x1, 256(x0)
+addi  x3, x0, 3
+add   x4, x1, x1
+ebreak
+
+# ALU_THEN_LOAD_TO_SAME_REGISTER
+addi  x1, x0, 5
+lw    x1, 256(x0)
+add   x4, x1, x1
+ebreak
+
+# LOAD_USE_LOOP
+addi  x1, x0, 3
+lw    x3, 256(x0)
+add   x4, x4, x3
+addi  x1, x1, -1
+bne   x1, x0, -12
+ebreak

@@ -15,6 +15,9 @@ namespace {
     constexpr uint32_t SP = 2;
     constexpr uint32_t A0 = 10;
 
+    // The merged baseline: wait in ID until the producer writes back.
+    const PipelineConfig WITHOUT_FORWARDING{/*forwarding=*/false};
+
     void load_program(Memory& memory, const std::vector<uint32_t>& program,
                       const uint32_t start_address = 0) {
         uint32_t address = start_address;
@@ -333,14 +336,14 @@ TEST(PipelineSimTest, SameRetirementBoundaryGivesIdenticalPipelineState) {
     expect_same_latches(split, direct);
 }
 
-// --- Register-dependency interlock ------------------------------------------------
+// --- Register-dependency interlock (without forwarding) --------------------------
 // Without forwarding, a consumer waits in ID until its producer is in WB (WB
 // writes before ID reads): two stall cycles behind an adjacent producer.
 
-TEST(PipelineSimTest, AdjacentDependencyStallsTwoCycles) {
+TEST(PipelineSimTest, AdjacentDependencyStallsTwoCyclesWithoutForwarding) {
     Memory memory;
     load_program(memory, DEPENDENT_PAIR);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     const std::optional<StopInfo> stop = run_cycles(sim, 9);
     ASSERT_TRUE(stop.has_value());
@@ -350,10 +353,10 @@ TEST(PipelineSimTest, AdjacentDependencyStallsTwoCycles) {
     EXPECT_EQ(sim.counters().cycles, 2u + 5u + 2u);
 }
 
-TEST(PipelineSimTest, DependencyOneInstructionApartStallsOneCycle) {
+TEST(PipelineSimTest, DependencyOneInstructionApartStallsOneCycleWithoutForwarding) {
     Memory memory;
     load_program(memory, CONSUMER_TWO_BEHIND_PRODUCER);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     ASSERT_TRUE(run_cycles(sim, 9).has_value());
     EXPECT_EQ(sim.registers().read(2), 10u);
@@ -361,20 +364,20 @@ TEST(PipelineSimTest, DependencyOneInstructionApartStallsOneCycle) {
     EXPECT_EQ(sim.counters().cycles, 3u + 5u + 1u);
 }
 
-TEST(PipelineSimTest, StoreDataOperandWaitsForItsProducer) {
+TEST(PipelineSimTest, StoreDataOperandWaitsForItsProducerWithoutForwarding) {
     Memory memory;
     load_program(memory, STORE_DATA_DEPENDENCY);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     ASSERT_TRUE(run_cycles(sim, 9).has_value());
     EXPECT_EQ(memory.load32(0x100), 7u);
     EXPECT_EQ(sim.counters().stall_cycles, 2u);
 }
 
-TEST(PipelineSimTest, BranchOperandWaitsForItsProducer) {
+TEST(PipelineSimTest, BranchOperandWaitsForItsProducerWithoutForwarding) {
     Memory memory;
     load_program(memory, BRANCH_OPERAND_DEPENDENCY);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     const std::optional<StopInfo> stop = run_cycles(sim, 10);
     ASSERT_TRUE(stop.has_value());
@@ -394,11 +397,11 @@ TEST(PipelineSimTest, WritesToX0NeverCauseStalls) {
     EXPECT_EQ(sim.counters().cycles, 2u + 5u);
 }
 
-TEST(PipelineSimTest, LoadedValueIsAvailableAfterTheLoadWritesBack) {
+TEST(PipelineSimTest, LoadedValueIsAvailableAfterTheLoadWritesBackWithoutForwarding) {
     Memory memory;
     load_program(memory, LOAD_USE);
     memory.store32(0x100, 21);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     ASSERT_TRUE(run_cycles(sim, 9).has_value());
     EXPECT_EQ(sim.registers().read(2), 42u);
@@ -491,10 +494,10 @@ TEST(PipelineSimTest, IllegalInstructionOnTheWrongPathNeverStops) {
     EXPECT_EQ(sim.instructions_retired(), 1u);
 }
 
-TEST(PipelineSimTest, RedirectSquashesAStalledYoungerInstruction) {
+TEST(PipelineSimTest, RedirectSquashesAStalledYoungerInstructionWithoutForwarding) {
     Memory memory;
     load_program(memory, FLUSH_CANCELS_STALL);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
     const uint32_t initial_x2 = sim.registers().read(2);
 
     ASSERT_TRUE(run_cycles(sim, 10).has_value());
@@ -505,10 +508,10 @@ TEST(PipelineSimTest, RedirectSquashesAStalledYoungerInstruction) {
     EXPECT_EQ(sim.counters().cycles, 10u);
 }
 
-TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRun) {
+TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRunWithoutForwarding) {
     Memory whole_memory;
     load_program(whole_memory, COUNTDOWN_LOOP);
-    PipelineSim whole(whole_memory);
+    PipelineSim whole(whole_memory, 0, WITHOUT_FORWARDING);
     const StopInfo whole_stop = whole.run();
     ASSERT_EQ(whole_stop.reason, StopReason::Breakpoint);
     ASSERT_EQ(whole.registers().read(2), 6u);
@@ -519,7 +522,7 @@ TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRun) {
          {std::vector<uint64_t>(12, 1), {4, 3, 100}, {10, 1, 1}}) {
         Memory split_memory;
         load_program(split_memory, COUNTDOWN_LOOP);
-        PipelineSim split(split_memory);
+        PipelineSim split(split_memory, 0, WITHOUT_FORWARDING);
         StopInfo split_stop;
         for (const uint64_t limit : limits) {
             split_stop = split.run(limit);
@@ -531,11 +534,11 @@ TEST(PipelineSimTest, SplitRunsWithStallsAndFlushesMatchAnUninterruptedRun) {
 
     Memory direct_memory;
     load_program(direct_memory, COUNTDOWN_LOOP);
-    PipelineSim direct(direct_memory);
+    PipelineSim direct(direct_memory, 0, WITHOUT_FORWARDING);
     ASSERT_EQ(direct.run(7).reason, StopReason::InstructionLimit);
     Memory split_memory;
     load_program(split_memory, COUNTDOWN_LOOP);
-    PipelineSim split(split_memory);
+    PipelineSim split(split_memory, 0, WITHOUT_FORWARDING);
     ASSERT_EQ(split.run(2).reason, StopReason::InstructionLimit);
     ASSERT_EQ(split.run(5).reason, StopReason::InstructionLimit);
     expect_same_architectural_state(split, split_memory, direct, direct_memory);
@@ -611,10 +614,10 @@ TEST(PipelineSimTest, RedirectSquashesAWrongPathFetchFaultAndResumesFetching) {
     EXPECT_EQ(sim.counters().cycles, 11u);
 }
 
-TEST(PipelineSimTest, LoadFaultStopsInWriteBackWithoutWritingRd) {
+TEST(PipelineSimTest, LoadFaultStopsInWriteBackWithoutForwarding) {
     Memory memory;
     load_program(memory, LOAD_FAULT);
-    PipelineSim sim(memory);
+    PipelineSim sim(memory, 0, WITHOUT_FORWARDING);
 
     const std::optional<StopInfo> stop = run_cycles(sim, 8);
     ASSERT_TRUE(stop.has_value());
@@ -689,4 +692,258 @@ TEST(PipelineSimTest, InFlightStoreDoesNotCommitAtTheLimitAndCommitsOnResume) {
     EXPECT_EQ(memory.load32(0x100), stored_value);
     EXPECT_EQ(sim.instructions_retired(), 2u);
     EXPECT_TRUE(memory.bytes() == oracle_memory.bytes());
+}
+
+// --- Forwarding (default configuration) -------------------------------------------
+// EX/MEM->EX forwards from the instruction one ahead, MEM/WB->EX from two ahead.
+// Only a load directly ahead of its consumer still stalls, for one cycle.
+
+TEST(PipelineSimTest, ForwardingIsEnabledByDefault) {
+    Memory memory;
+    EXPECT_TRUE(PipelineSim(memory).config().forwarding);
+}
+
+TEST(PipelineSimTest, AdjacentDependencyIsForwardedFromExMem) {
+    Memory memory;
+    load_program(memory, DEPENDENT_PAIR);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(sim.registers().read(2), 10u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u);
+}
+
+TEST(PipelineSimTest, DependencyOneInstructionApartIsForwardedFromMemWb) {
+    Memory memory;
+    load_program(memory, CONSUMER_TWO_BEHIND_PRODUCER);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(sim.registers().read(2), 10u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u);
+}
+
+TEST(PipelineSimTest, ConsecutiveWritesForwardTheYoungestValue) {
+    // In the add's EX cycle both EX/MEM (x1 = 2) and MEM/WB (x1 = 1) write x1.
+    Memory memory;
+    load_program(memory, CONSECUTIVE_WRITES_TO_ONE_REGISTER);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(sim.registers().read(4), 4u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u);
+}
+
+TEST(PipelineSimTest, TwoOperandsForwardFromDifferentSources) {
+    // rs1 (x1) from MEM/WB and rs2 (x3) from EX/MEM in the same cycle.
+    Memory memory;
+    load_program(memory, OPERANDS_FROM_TWO_SOURCES);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(sim.registers().read(4), 12u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u);
+}
+
+TEST(PipelineSimTest, StoreDataIsForwarded) {
+    Memory memory;
+    load_program(memory, STORE_DATA_DEPENDENCY);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 7).has_value());
+    EXPECT_EQ(memory.load32(0x100), 7u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u);
+}
+
+TEST(PipelineSimTest, BranchOperandIsForwarded) {
+    Memory memory;
+    load_program(memory, BRANCH_OPERAND_DEPENDENCY);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 8);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 12u);
+    EXPECT_EQ(sim.registers().read(2), 9u);  // not taken: x1 == 1 was forwarded
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u);
+}
+
+TEST(PipelineSimTest, JalrBaseIsForwarded) {
+    // The jalr redirects in its EX cycle (4); the target is fetched in cycle 5.
+    Memory memory;
+    load_program(memory, JALR_BASE_FROM_PREVIOUS_INSTRUCTION);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 9);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 12u);
+    EXPECT_EQ(sim.registers().read(4), 0u);  // skipped
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 9u);
+}
+
+TEST(PipelineSimTest, LoadUseStallsOneCycle) {
+    Memory memory;
+    load_program(memory, LOAD_USE);
+    memory.store32(0x100, 21);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(sim.registers().read(2), 42u);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u + 1u);
+}
+
+TEST(PipelineSimTest, LoadToStoreDataStallsOneCycle) {
+    Memory memory;
+    load_program(memory, LOAD_THEN_STORE_OF_LOADED_VALUE);
+    memory.store32(0x100, 0x1234);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(memory.load32(0x104), 0x1234u);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().cycles, 2u + 5u + 1u);
+}
+
+TEST(PipelineSimTest, LoadToBranchStallsOneCycle) {
+    // x1 = 7 makes the branch not taken; a stale x1 = 0 would take it.
+    Memory memory;
+    load_program(memory, LOAD_THEN_BRANCH);
+    memory.store32(0x100, 7);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+    EXPECT_EQ(sim.registers().read(4), 9u);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().flushes, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u + 1u);
+}
+
+TEST(PipelineSimTest, LoadToJalrStallsOneCycle) {
+    // One stall, then the jalr redirects in cycle 5; the target is fetched in 6.
+    Memory memory;
+    load_program(memory, LOAD_THEN_JALR);
+    memory.store32(0x100, 12);
+    PipelineSim sim(memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 10);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->pc, 12u);
+    EXPECT_EQ(sim.registers().read(4), 0u);  // skipped
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 10u);
+}
+
+TEST(PipelineSimTest, LoadTwoAheadIsForwardedWithoutStalling) {
+    Memory memory;
+    load_program(memory, LOAD_TWO_AHEAD_OF_USE);
+    memory.store32(0x100, 21);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 8).has_value());
+    EXPECT_EQ(sim.registers().read(4), 42u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u);
+}
+
+TEST(PipelineSimTest, YoungerLoadSuppliesTheRegisterOverAnOlderAluWrite) {
+    Memory memory;
+    load_program(memory, ALU_THEN_LOAD_TO_SAME_REGISTER);
+    memory.store32(0x100, 21);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 9).has_value());
+    EXPECT_EQ(sim.registers().read(4), 42u);  // 2 * 21, not 2 * 5
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(sim.counters().cycles, 3u + 5u + 1u);
+}
+
+TEST(PipelineSimTest, FaultsAreNotDelayedByDependencyStallsWithForwarding) {
+    Memory load_memory;
+    load_program(load_memory, LOAD_FAULT);
+    PipelineSim load_sim(load_memory);
+    const std::optional<StopInfo> load_stop = run_cycles(load_sim, 7);
+    ASSERT_TRUE(load_stop.has_value());
+    EXPECT_EQ(load_stop->reason, StopReason::MemoryFault);
+    EXPECT_EQ(load_stop->pc, 8u);
+    EXPECT_EQ(load_sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(load_sim.counters().cycles, 7u);
+
+    Memory store_memory;
+    load_program(store_memory, STORE_FAULT);
+    PipelineSim store_sim(store_memory);
+    const std::optional<StopInfo> store_stop = run_cycles(store_sim, 7);
+    ASSERT_TRUE(store_stop.has_value());
+    EXPECT_EQ(store_stop->reason, StopReason::MemoryFault);
+    EXPECT_EQ(store_stop->pc, 8u);
+    EXPECT_EQ(store_sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(store_sim.counters().cycles, 7u);
+}
+
+TEST(PipelineSimTest, RedirectSquashesAWrongPathConsumerWithForwarding) {
+    // A stall and a redirect cannot coincide with forwarding (a load-use stall
+    // needs a load in EX); the squashed add must still have no effect.
+    Memory memory;
+    load_program(memory, FLUSH_CANCELS_STALL);
+    PipelineSim sim(memory);
+    const uint32_t initial_x2 = sim.registers().read(2);
+
+    ASSERT_TRUE(run_cycles(sim, 10).has_value());
+    EXPECT_EQ(sim.registers().read(2), initial_x2);
+    EXPECT_EQ(sim.registers().read(3), 3u);
+    EXPECT_EQ(sim.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 10u);
+}
+
+TEST(PipelineSimTest, SplitRunsWithLoadUseStallsAndFlushesMatchInBothConfigurations) {
+    for (const PipelineConfig config : {PipelineConfig{true}, PipelineConfig{false}}) {
+        SCOPED_TRACE(config.forwarding ? "with forwarding" : "without forwarding");
+        Memory whole_memory;
+        load_program(whole_memory, LOAD_USE_LOOP);
+        whole_memory.store32(0x100, 5);
+        PipelineSim whole(whole_memory, 0, config);
+        const StopInfo whole_stop = whole.run();
+        ASSERT_EQ(whole_stop.reason, StopReason::Breakpoint);
+        ASSERT_EQ(whole.registers().read(4), 15u);
+        ASSERT_GT(whole.counters().stall_cycles, 0u);
+        ASSERT_GT(whole.counters().flushes, 0u);
+
+        for (const std::vector<uint64_t>& limits :
+             {std::vector<uint64_t>(14, 1), {3, 5, 100}, {12, 1, 1}}) {
+            Memory split_memory;
+            load_program(split_memory, LOAD_USE_LOOP);
+            split_memory.store32(0x100, 5);
+            PipelineSim split(split_memory, 0, config);
+            StopInfo split_stop;
+            for (const uint64_t limit : limits) {
+                split_stop = split.run(limit);
+            }
+            EXPECT_EQ(split_stop.reason, whole_stop.reason);
+            EXPECT_EQ(split_stop.pc, whole_stop.pc);
+            expect_same_architectural_state(split, split_memory, whole, whole_memory);
+        }
+
+        Memory direct_memory;
+        load_program(direct_memory, LOAD_USE_LOOP);
+        direct_memory.store32(0x100, 5);
+        PipelineSim direct(direct_memory, 0, config);
+        ASSERT_EQ(direct.run(6).reason, StopReason::InstructionLimit);
+        Memory split_memory;
+        load_program(split_memory, LOAD_USE_LOOP);
+        split_memory.store32(0x100, 5);
+        PipelineSim split(split_memory, 0, config);
+        ASSERT_EQ(split.run(2).reason, StopReason::InstructionLimit);
+        ASSERT_EQ(split.run(4).reason, StopReason::InstructionLimit);
+        expect_same_architectural_state(split, split_memory, direct, direct_memory);
+        expect_same_latches(split, direct);
+    }
 }
