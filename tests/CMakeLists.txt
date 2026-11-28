@@ -36,6 +36,8 @@ rv_add_test(test_cli unit/sim/test_cli.cpp)
 set(RV_BENCHMARK_DIR "${PROJECT_SOURCE_DIR}/benchmarks/binaries")
 rv_add_test(test_benchmarks integration/test_benchmarks.cpp)
 target_compile_definitions(test_benchmarks PRIVATE RV_BENCHMARK_DIR="${RV_BENCHMARK_DIR}")
+rv_add_test(test_differential integration/test_differential.cpp PROPERTIES TIMEOUT 60)
+target_compile_definitions(test_differential PRIVATE RV_BENCHMARK_DIR="${RV_BENCHMARK_DIR}")
 
 # Smoke tests of the real executable (run_cli itself is covered by test_cli).
 add_test(NAME cli_prints_version COMMAND rv32i_simulator --version)
