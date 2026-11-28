@@ -46,6 +46,14 @@ namespace {
     constexpr uint32_t ENCODED_ADDI_X5_X0_0x102 = 0x10200293; // addi x5, x0, 0x102
     constexpr uint32_t ENCODED_JALR_X1_0_X5 = 0x000280e7;     // jalr x1, 0(x5)
 
+    constexpr uint32_t ENCODED_ADDI_X5_X0_NEG4 = 0xffc00293;  // addi x5, x0, -4
+    constexpr uint32_t ENCODED_ADDI_X6_X0_123 = 0x07b00313;   // addi x6, x0, 123
+    constexpr uint32_t ENCODED_LW_X6_0_X5 = 0x0002a303;       // lw x6, 0(x5)
+    constexpr uint32_t ENCODED_ADDI_X1_X0_NEG1 = 0xfff00093;  // addi x1, x0, -1
+    constexpr uint32_t ENCODED_ADDI_X5_X0_0x101 = 0x10100293; // addi x5, x0, 0x101
+    constexpr uint32_t ENCODED_SW_X1_0_X5 = 0x0012a023;       // sw x1, 0(x5)
+    constexpr uint32_t ENCODED_JAL_X0_OFFSET64 = 0x0400006f;  // jal x0, 64
+
     constexpr uint32_t ENCODED_JAL_X0_0 = 0x0000006f;         // jal x0, 0
     constexpr uint32_t ENCODED_ALL_ONES = 0xffffffff;
 
@@ -336,4 +344,120 @@ TEST(FunctionalSimTest, HaltedSimulatorExecutesNothingFurther) {
     EXPECT_EQ(sim.run(0).reason, StopReason::Exit);
     EXPECT_EQ(sim.pc(), 8u);
     EXPECT_EQ(sim.instructions_retired(), 2u);
+}
+
+// --- Memory faults ---------------------------------------------------------------
+
+TEST(FunctionalSimTest, LoadFaultStopsWithoutWritingRd) {
+    Memory memory;
+    load_program(memory, {ENCODED_ADDI_X5_X0_NEG4, ENCODED_ADDI_X6_X0_123, ENCODED_LW_X6_0_X5});
+    FunctionalSim sim(memory);
+    ASSERT_FALSE(sim.step().has_value());
+    ASSERT_FALSE(sim.step().has_value());
+
+    const StopInfo stop = expect_stop_without_side_effects(sim, memory, StopReason::MemoryFault);
+    EXPECT_EQ(stop.raw_instruction, ENCODED_LW_X6_0_X5);
+    EXPECT_EQ(sim.registers().read(6), 123u);
+    ASSERT_TRUE(stop.memory_fault.has_value());
+    EXPECT_EQ(stop.memory_fault->address(), 0xFFFFFFFCu);
+    EXPECT_EQ(stop.memory_fault->size(), 4u);
+    EXPECT_EQ(stop.memory_fault->access(), rv::mem::AccessType::Load);
+    EXPECT_EQ(stop.memory_fault->reason(), rv::mem::FaultReason::OutOfBounds);
+}
+
+TEST(FunctionalSimTest, StoreFaultLeavesMemoryUnchanged) {
+    Memory memory;
+    load_program(memory, {ENCODED_ADDI_X1_X0_NEG1, ENCODED_ADDI_X5_X0_0x101, ENCODED_SW_X1_0_X5});
+    FunctionalSim sim(memory);
+    ASSERT_FALSE(sim.step().has_value());
+    ASSERT_FALSE(sim.step().has_value());
+
+    const StopInfo stop = expect_stop_without_side_effects(sim, memory, StopReason::MemoryFault);
+    EXPECT_EQ(stop.raw_instruction, ENCODED_SW_X1_0_X5);
+    ASSERT_TRUE(stop.memory_fault.has_value());
+    EXPECT_EQ(stop.memory_fault->address(), 0x101u);
+    EXPECT_EQ(stop.memory_fault->access(), rv::mem::AccessType::Store);
+    EXPECT_EQ(stop.memory_fault->reason(), rv::mem::FaultReason::Misaligned);
+}
+
+TEST(FunctionalSimTest, JumpPastTheEndOfMemoryIsAFetchFault) {
+    Memory memory(64);
+    load_program(memory, {ENCODED_JAL_X0_OFFSET64});
+    FunctionalSim sim(memory);
+    ASSERT_FALSE(sim.step().has_value());
+    ASSERT_EQ(sim.pc(), 64u);
+
+    const StopInfo stop = expect_stop_without_side_effects(sim, memory, StopReason::FetchFault);
+    EXPECT_EQ(stop.raw_instruction, 0u);
+    ASSERT_TRUE(stop.memory_fault.has_value());
+    EXPECT_EQ(stop.memory_fault->address(), 64u);
+    EXPECT_EQ(stop.memory_fault->size(), 4u);
+    EXPECT_EQ(stop.memory_fault->reason(), rv::mem::FaultReason::OutOfBounds);
+}
+
+TEST(FunctionalSimTest, MisalignedEntryPcIsAFetchFault) {
+    Memory memory;
+    FunctionalSim sim(memory, 2);
+
+    const StopInfo stop = expect_stop_without_side_effects(sim, memory, StopReason::FetchFault);
+    ASSERT_TRUE(stop.memory_fault.has_value());
+    EXPECT_EQ(stop.memory_fault->reason(), rv::mem::FaultReason::Misaligned);
+}
+
+// --- Stop descriptions -----------------------------------------------------------
+
+TEST(FunctionalSimTest, DescribeFormatsEveryStopReason) {
+    using rv::mem::AccessType;
+    using rv::mem::FaultReason;
+    using rv::mem::MemoryFault;
+
+    StopInfo exit;
+    exit.reason = StopReason::Exit;
+    exit.exit_code = 42;
+    EXPECT_EQ(describe(exit), "exited with code 42");
+
+    StopInfo breakpoint;
+    breakpoint.reason = StopReason::Breakpoint;
+    breakpoint.pc = 0x8;
+    EXPECT_EQ(describe(breakpoint), "breakpoint at pc 0x00000008");
+
+    StopInfo illegal;
+    illegal.reason = StopReason::IllegalInstruction;
+    illegal.pc = 0x4;
+    illegal.raw_instruction = 0xFFFFFFFFu;
+    EXPECT_EQ(describe(illegal), "illegal instruction 0xffffffff at pc 0x00000004");
+
+    StopInfo misaligned;
+    misaligned.reason = StopReason::MisalignedTarget;
+    misaligned.pc = 0x4;
+    misaligned.trap_value = 0x102;
+    EXPECT_EQ(describe(misaligned), "misaligned jump target 0x00000102 at pc 0x00000004");
+
+    StopInfo fetch_fault;
+    fetch_fault.reason = StopReason::FetchFault;
+    fetch_fault.pc = 0x40;
+    fetch_fault.memory_fault = MemoryFault(0x40, 4, AccessType::Load, FaultReason::OutOfBounds);
+    EXPECT_EQ(describe(fetch_fault),
+              "instruction fetch fault at pc 0x00000040: "
+              "load of 4 byte(s) at 0x00000040: out of bounds");
+
+    StopInfo memory_fault;
+    memory_fault.reason = StopReason::MemoryFault;
+    memory_fault.pc = 0x8;
+    memory_fault.raw_instruction = ENCODED_LW_X6_0_X5;
+    memory_fault.memory_fault =
+        MemoryFault(0xFFFFFFFCu, 4, AccessType::Load, FaultReason::OutOfBounds);
+    EXPECT_EQ(describe(memory_fault),
+              "memory fault at pc 0x00000008 (instruction 0x0002a303): "
+              "load of 4 byte(s) at 0xfffffffc: out of bounds");
+
+    StopInfo unknown_syscall;
+    unknown_syscall.reason = StopReason::UnknownSyscall;
+    unknown_syscall.pc = 0x4;
+    unknown_syscall.trap_value = 64;
+    EXPECT_EQ(describe(unknown_syscall), "unknown syscall 64 at pc 0x00000004");
+
+    StopInfo limit;
+    limit.reason = StopReason::InstructionLimit;
+    EXPECT_EQ(describe(limit), "instruction limit reached at pc 0x00000000");
 }
