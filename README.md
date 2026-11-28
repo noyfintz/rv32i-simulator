@@ -188,12 +188,20 @@ the same cycle already sees the update.
 PC as its tag, so an entry never matches a different instruction; a conflict
 only evicts the older entry.
 
+**Counter behaviour.** A 2-bit counter has hysteresis. In a strong state (0
+or 3) one outcome against the prediction only weakens it, and the prediction
+changes after two consecutive opposite outcomes. In a weak state (1 or 2) a
+single opposite outcome changes it. So a loop branch that is taken many times
+and then falls through once keeps predicting taken when the loop runs again.
+A branch whose outcome alternates every time can be mispredicted on every
+execution, for example starting from the weakly not-taken initial state.
+
 **Limitations.** JALR is predicted with its last target; there is no return
 address stack, so a function returning to different callers mispredicts.
-There is no global or per-branch history: a 2-bit counter predicts the
-majority direction of each branch, which does poorly on alternating
-patterns. A wrong prediction never affects results, only cycles; the
-differential test checks all four combinations of forwarding and predictor.
+There is no global or per-branch history, so the counter cannot learn
+patterns beyond the recent direction of each branch. A wrong prediction never
+affects results, only cycles; the differential test checks all four
+combinations of forwarding and predictor.
 
 Design decisions:
 
@@ -301,7 +309,7 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 260 tests: unit tests for each component (including the hazard
+There are 262 tests: unit tests for each component (including the hazard
 unit and both predictors), cycle-exact pipeline tests with and without
 forwarding and with each predictor (fill, stalls, forwarding paths,
 mispredictions, faults, split and resumed runs), the differential test in all
@@ -345,12 +353,18 @@ predicted next PC was correct (the same with and without forwarding):
 | `fibonacci` | 21,891 | 61.81% | 50.01% | 21,894 | 0.00% | 99.97% |
 | `bubble_sort` | 4,285 | 62.29% | 82.82% | 329 | 0.00% | 98.48% |
 
-The BHT gains most on loops, where a branch goes the same way many times in a
-row, and on jumps, which the BTB learns after one execution. On `fibonacci`
-its conditional branches do worse than not-taken: their direction changes
-too often for a 2-bit counter, which once saturated needs two mispredictions
-to change its prediction. It still wins overall because the recursive call's JALR return almost
-always goes to the same address.
+Observations from these measurements:
+
+- In `sum_loop` the BHT mispredicts 2 of 1,001 branches, against 999 with
+  not-taken.
+- With the BHT, jump accuracy is 99.97% in `fibonacci` and 98.48% in
+  `bubble_sort`, against 0% with not-taken. In `sum_loop` both of its 2 jumps run only once,
+  so the BTB has nothing to learn from.
+- In `fibonacci` the BHT's conditional-branch accuracy (50.01%) is lower than
+  not-taken's (61.81%): 10,944 against 8,361 mispredicted branches. Its cycle
+  count is still lower (269,492 against 308,102 with forwarding), because jump
+  mispredictions drop from 21,894 to 6. I have not analysed which branches
+  cause the lower branch accuracy.
 
 To reproduce:
 
