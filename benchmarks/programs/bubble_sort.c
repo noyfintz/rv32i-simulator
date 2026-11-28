@@ -1,6 +1,7 @@
-// Bubble-sorts 64 pseudo-random words. Exits with 0 if the result is sorted
-// and is a permutation of the input (same sum), 1 if unsorted, 2 if the sum
-// changed.
+// Bubble-sorts 64 pseudo-random words. Exits with 1 if the result is not in
+// ascending order, 2 if its sum differs from the input's, otherwise 0. Equal
+// sums are a cheap consistency check, not proof that the result is a
+// permutation of the input.
 //
 // The generator is xorshift32 (shifts and XOR only: RV32I has no multiply)
 // seeded from a volatile, so the input is not known at compile time.
