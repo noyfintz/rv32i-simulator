@@ -10,7 +10,7 @@
 #include "rv/sim/functional_sim.hpp"
 
 namespace rv::sim {
-    enum class Mode : uint8_t { Functional };
+    enum class Mode : uint8_t { Functional, Pipeline };
 
     // Invalid command line. The CLI reports it and exits with status 2.
     class UsageError : public std::runtime_error {
@@ -40,7 +40,8 @@ namespace rv::sim {
      * exit status: the guest's exit code & 0xFF on Exit; 1 for any other stop
      * (trap, fault, instruction limit); 2 for usage and load errors. Help and
      * version text go to out; diagnostics go to err, keeping out free for
-     * future guest output.
+     * future guest output. In pipeline mode the stop line also reports the
+     * cycle count and CPI ("N/A" when no instruction retired).
      */
     int run_cli(const std::vector<std::string>& arguments, std::ostream& out, std::ostream& err);
 }

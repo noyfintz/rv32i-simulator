@@ -7,9 +7,9 @@ processor architecture.
 
 The end goal is a cycle-accurate five-stage pipeline (IF, ID, EX, MEM, WB)
 with forwarding, hazard detection and branch prediction, checked against a
-simple instruction-level simulator. The instruction-level simulator is
-complete; **the five-stage pipeline is the next milestone.** See the
-[roadmap](#roadmap).
+simple instruction-level simulator. The instruction-level simulator and a
+first, correct pipeline without forwarding are complete; **forwarding is the
+next milestone.** See the [roadmap](#roadmap).
 
 ## Motivation
 
@@ -37,6 +37,15 @@ the correctness of the pipeline.
 - **Functional simulator** with precise stops: `ECALL` exit (`a7 = 93`),
   `EBREAK`, illegal instructions, misaligned jump targets, memory faults, and
   an instruction limit.
+- **Five-stage pipeline** (IF, ID, EX, MEM, WB), in order and cycle by cycle.
+  There is no forwarding yet: a dependent instruction waits in ID until its
+  producer writes back. Fetch assumes branches are not taken, and a redirect
+  costs two cycles. It counts cycles, stall cycles and flushes, and stops on
+  exactly the same instruction with the same state as the functional
+  simulator.
+- **Differential test** that runs both simulators side by side and compares
+  registers, PC and retired count after every instruction, plus memory and
+  the stop details.
 - **Flat binary loader** and a small **command-line driver**.
 - **Three self-checking RV32I programs** (loop, recursion, sorting) used as
   end-to-end tests.
@@ -66,21 +75,51 @@ the correctness of the pipeline.
 | `arch::RegisterFile` | 32 registers; writes to `x0` are dropped here and nowhere else. |
 | `mem::Memory` | Byte-addressable memory; validates every access before changing anything. |
 | `sim::FunctionalSim` | Fetch, decode, execute and commit one instruction at a time; turns traps and faults into a `StopInfo`. |
+| `timing` pipeline registers | IF/ID, ID/EX, EX/MEM and MEM/WB; an invalid entry is a bubble. |
+| `sim::PipelineSim` | The five-stage pipeline, using the same decoder, `execute()` and memory helpers as the functional simulator. |
 | `io` loader, `sim` CLI | Load a flat binary at address 0 and run it from the command line. |
 
-A few design decisions the pipeline will depend on:
+### Pipeline
+
+```
+         IF ---IF/ID---> ID ---ID/EX---> EX ---EX/MEM---> MEM ---MEM/WB---> WB
+     fetch at         decode,         execute(),       loads            register write,
+     fetch_pc         read registers, resolve next PC  (Memory)         stores, retire,
+     (pc + 4)         stall on                                          stops
+                      dependencies
+       ^                                  |
+       +------------- redirect -----------+   next PC != pc + 4: squash ID and IF
+```
+
+Each cycle computes the next pipeline registers from the current ones,
+evaluating WB first and IF last, so WB writes the register file before ID
+reads it. Memory is ideal: one cycle per access and separate fetch, load and
+store ports, so there are no structural stalls.
+
+Self-modifying code is not supported. An instruction fetched before an older
+store overwrites it runs with the old encoding, which can differ from the
+functional simulator. RISC-V requires `FENCE.I` (the Zifencei extension) for
+code that modifies itself, and it is not implemented.
+
+Design decisions:
 
 - **Computing is separate from committing.** `execute()` only describes what
   an instruction would do. The functional simulator commits immediately; the
-  pipeline will commit later, once an instruction can no longer be squashed
-  or trap. Forwarding then means reading a result before it is committed, and
-  squashing a wrong-path instruction means never committing it.
+  pipeline commits in WB, the only stage that changes registers, memory or the
+  architectural PC. Squashing a wrong-path instruction means it never reaches
+  WB.
+- **Stores write memory in WB, not MEM.** With single-cycle memory this costs
+  no cycles, and it keeps WB the only commit point, so stopping at any point
+  (a trap, a fault or the instruction limit) leaves exactly the state after
+  the last retired instruction.
 - **Traps are precise.** A trapping or faulting instruction does not retire
-  and changes no registers, memory or PC, and no younger instruction commits
-  any effect. The pipeline has to reproduce exactly this state.
-- **`arch` knows nothing about time.** Cycles, latches and hazards will live
-  in a separate namespace, so the instruction semantics are shared rather than
-  reimplemented.
+  and changes nothing, and no younger instruction commits any effect. In the
+  pipeline, traps and faults (including fetch faults, which travel down the
+  pipeline as a token) act only when they reach WB, so a fault on a squashed
+  wrong path never stops the program.
+- **`arch` knows nothing about time.** Cycles and pipeline registers live in
+  `timing` and `sim::PipelineSim`, so the instruction semantics are shared
+  rather than reimplemented.
 
 ## Building
 
@@ -117,8 +156,16 @@ $ ./build/rv32i_simulator --max-instructions 1000 benchmarks/binaries/fibonacci.
 instruction limit reached at pc 0x0000004c; 1000 instructions retired
 ```
 
-Options: `--max-instructions N`, `--memory-size BYTES` (default 1 MiB),
-`--mode functional`, `--help` and `--version`.
+With `--mode pipeline` the same program runs on the pipeline, which also
+reports cycles and CPI:
+
+```console
+$ ./build/rv32i_simulator --mode pipeline benchmarks/binaries/fibonacci.bin
+exited with code 0; 247587 instructions retired; 384736 cycles, CPI 1.55
+```
+
+Options: `--mode functional|pipeline`, `--max-instructions N`,
+`--memory-size BYTES` (default 1 MiB), `--help` and `--version`.
 
 ### Your own program
 
@@ -156,11 +203,13 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 127 tests: unit tests for each component, end-to-end runs of the
-three programs, and two smoke tests of the executable. The instruction
-encodings used by the `execute()`, simulator and CLI tests are generated with
-`llvm-mc` rather than written by hand; their assembly sources sit next to the
-tests (`tests/unit/arch/*.s`, `tests/unit/sim/*.s`).
+There are 176 tests: unit tests for each component, cycle-exact pipeline
+tests (fill, stalls, flushes, faults, split and resumed runs), the
+differential test, end-to-end runs of the three programs, and three smoke
+tests of the executable. The instruction encodings used by the `execute()`,
+simulator and CLI tests are generated with `llvm-mc` rather than written by
+hand; their assembly sources sit next to the tests (`tests/unit/arch/*.s`,
+`tests/unit/sim/*.s`, `tests/support/*.s`).
 
 A sanitizer build:
 
@@ -172,11 +221,11 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 
 ## Test programs
 
-| Program | Workload | Instructions retired |
-|---|---|---|
-| `sum_loop` | sums 1..1000 in a loop | 3,013 |
-| `fibonacci` | naive recursive `fibonacci(20)` | 247,587 |
-| `bubble_sort` | sorts 64 pseudo-random words | 19,502 |
+| Program | Workload | Instructions retired | Pipeline cycles (CPI), no forwarding |
+|---|---|---|---|
+| `sum_loop` | sums 1..1000 in a loop | 3,013 | 7,034 (2.33) |
+| `fibonacci` | naive recursive `fibonacci(20)` | 247,587 | 384,736 (1.55) |
+| `bubble_sort` | sorts 64 pseudo-random words | 19,502 | 34,883 (1.79) |
 
 Each program checks its own result and exits with 0 on success. They are
 written in C (`benchmarks/programs/`) and compiled for plain RV32I, so they
@@ -193,20 +242,22 @@ Done:
 - Pure `execute()` shared by all simulators
 - Functional simulator with precise traps and an instruction limit
 - Flat binary loader, command-line driver, self-checking test programs
+- Five-stage pipeline without forwarding: dependency stalls, not-taken fetch
+  with flush on redirect, precise stops, cycle/stall/flush counters
+- Differential test against the functional simulator
 
 Next:
 
-- Five-stage pipeline datapath (IF, ID, EX, MEM, WB)
-- Forwarding, load-use stalls and branch flushes, with cycle and stall counters
-- Differential test: every program must leave identical registers and memory
-  under both simulators
-- Branch prediction: static not-taken baseline, then a 2-bit BHT with a BTB
+- Forwarding from EX/MEM and MEM/WB, with a one-cycle load-use stall; the
+  differential test must keep passing
+- Branch prediction: the current not-taken policy as the baseline, then a
+  2-bit BHT with a BTB
 - CPI, stall and prediction-accuracy results for the test programs
 
 ## Repository layout
 
 ```
-include/rv/   public headers, one directory per namespace (isa, arch, mem, sim, io)
+include/rv/   public headers, one directory per namespace (isa, arch, mem, sim, io, timing)
 src/          implementation, mirroring include/rv/
 apps/rvsim/   main.cpp for the command-line driver
 tests/        GoogleTest unit and integration tests

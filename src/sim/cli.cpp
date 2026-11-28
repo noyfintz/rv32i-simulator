@@ -1,8 +1,10 @@
 #include "rv/sim/cli.hpp"
 
+#include <cstdio>
 #include <limits>
 
 #include "rv/io/loader.hpp"
+#include "rv/sim/pipeline_sim.hpp"
 #include "rv/version.hpp"
 
 namespace rv::sim {
@@ -19,7 +21,7 @@ namespace rv::sim {
             "Runs a flat RV32I binary loaded at address 0 (ELF is not supported).\n"
             "\n"
             "options:\n"
-            "  --mode functional       execution back-end (default: functional)\n"
+            "  --mode MODE             functional or pipeline (default: functional)\n"
             "  --max-instructions N    instruction limit (default: 100000000)\n"
             "  --memory-size BYTES     guest memory size, at most 4 GiB (default: 1048576)\n"
             "  --help                  print this help\n"
@@ -28,6 +30,17 @@ namespace rv::sim {
             "Numbers are decimal or 0x-prefixed hex.\n"
             "Exit status: the guest's exit code & 0xFF; 1 if the program stopped\n"
             "abnormally (trap, fault, instruction limit); 2 for usage or load errors.\n";
+
+        // Cycles per retired instruction; undefined when nothing retired.
+        std::string format_cpi(const uint64_t cycles, const uint64_t instructions_retired) {
+            if (instructions_retired == 0) {
+                return "N/A";
+            }
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.2f",
+                          static_cast<double>(cycles) / static_cast<double>(instructions_retired));
+            return text;
+        }
 
         int digit_value(const char character, const uint32_t base) {
             int value = -1;
@@ -87,13 +100,13 @@ namespace rv::sim {
                 options.show_version = true;
             } else if (argument == "--mode") {
                 const std::string& mode = next_value();
-                if (mode == "pipeline") {
-                    throw UsageError("--mode pipeline: not implemented yet");
-                }
-                if (mode != "functional") {
+                if (mode == "functional") {
+                    options.mode = Mode::Functional;
+                } else if (mode == "pipeline") {
+                    options.mode = Mode::Pipeline;
+                } else {
                     throw UsageError("--mode: unknown mode '" + mode + "'");
                 }
-                options.mode = Mode::Functional;
             } else if (argument == "--max-instructions") {
                 options.max_instructions = parse_positive_number(argument, next_value());
             } else if (argument == "--memory-size") {
@@ -144,9 +157,19 @@ namespace rv::sim {
             return EXIT_STATUS_USAGE_OR_LOAD_ERROR;
         }
 
-        FunctionalSim sim(memory, program.entry_pc);
-        const StopInfo stop = sim.run(options.max_instructions);
-        err << describe(stop) << "; " << sim.instructions_retired() << " instructions retired\n";
+        StopInfo stop;
+        if (options.mode == Mode::Pipeline) {
+            PipelineSim sim(memory, program.entry_pc);
+            stop = sim.run(options.max_instructions);
+            err << describe(stop) << "; " << sim.instructions_retired()
+                << " instructions retired; " << sim.counters().cycles << " cycles, CPI "
+                << format_cpi(sim.counters().cycles, sim.instructions_retired()) << "\n";
+        } else {
+            FunctionalSim sim(memory, program.entry_pc);
+            stop = sim.run(options.max_instructions);
+            err << describe(stop) << "; " << sim.instructions_retired()
+                << " instructions retired\n";
+        }
         if (stop.reason == StopReason::Exit) {
             return static_cast<int>(stop.exit_code & 0xFFu);  // POSIX exit statuses are 8-bit
         }
