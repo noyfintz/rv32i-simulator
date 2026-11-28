@@ -26,6 +26,7 @@ namespace rv::sim {
         bool show_help = false;
         bool show_version = false;
         bool forwarding = true;  // --no-forwarding; valid only with --mode pipeline
+        std::string predictor = "bht";  // --predictor not-taken|bht; pipeline mode only
     };
 
     /**

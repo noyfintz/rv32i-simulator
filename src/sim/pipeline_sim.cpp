@@ -1,5 +1,9 @@
 #include "rv/sim/pipeline_sim.hpp"
 
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
 #include "rv/arch/execute.hpp"
 #include "rv/isa/decoder.hpp"
 #include "rv/sim/environment.hpp"
@@ -32,6 +36,7 @@ namespace rv::sim {
                 return decoded;
             }
             decoded.valid = true;
+            decoded.predicted_next_pc = fetched.predicted_next_pc;
             if (fetched.fetch_fault) {
                 decoded.instr.pc = fetched.pc;  // token: default ILLEGAL record, no registers
                 decoded.fetch_fault = fetched.fetch_fault;
@@ -68,6 +73,9 @@ namespace rv::sim {
                     mem_wb);
             }
             executed.result = arch::execute(decoded.instr, rs1_value, rs2_value);
+            // A trapping instruction never redirects: it stops in WB first.
+            executed.mispredicted = executed.result.trap == arch::Trap::None &&
+                                    executed.result.next_pc != decoded.predicted_next_pc;
             return executed;
         }
 
@@ -82,6 +90,7 @@ namespace rv::sim {
             accessed.instr = executed.instr;
             accessed.result = executed.result;
             accessed.fetch_fault = executed.fetch_fault;
+            accessed.mispredicted = executed.mispredicted;
             const arch::MemoryOp& access = executed.result.memory;
             if (!executed.fetch_fault && access.kind == arch::MemoryOpKind::Load) {
                 try {
@@ -94,19 +103,40 @@ namespace rv::sim {
             return accessed;
         }
 
-        // Fetch predicts pc + 4; an executed instruction whose next PC differs
-        // redirects fetch. Fetch-fault tokens and trapping instructions never
-        // redirect: they stop in WB before anything younger can commit.
-        bool redirects(const timing::ExMem& resolved) {
-            return resolved.valid && !resolved.fetch_fault &&
-                   resolved.result.trap == arch::Trap::None &&
-                   resolved.result.next_pc != resolved.instr.pc + 4;
+        std::optional<predict::ControlKind> control_kind(const isa::Op op) {
+            switch (op) {
+                case isa::Op::BEQ: case isa::Op::BNE: case isa::Op::BLT:
+                case isa::Op::BGE: case isa::Op::BLTU: case isa::Op::BGEU:
+                    return predict::ControlKind::ConditionalBranch;
+                case isa::Op::JAL:  return predict::ControlKind::Jal;
+                case isa::Op::JALR: return predict::ControlKind::Jalr;
+                default:            return std::nullopt;
+            }
+        }
+
+        // Only a trap-free control instruction trains the predictor; a trapping
+        // one does not retire.
+        void train(predict::BranchPredictor& predictor, const timing::ExMem& resolved) {
+            if (!resolved.valid || resolved.fetch_fault ||
+                resolved.result.trap != arch::Trap::None) {
+                return;
+            }
+            const std::optional<predict::ControlKind> kind = control_kind(resolved.instr.op);
+            if (kind) {
+                const bool taken = *kind != predict::ControlKind::ConditionalBranch ||
+                                   resolved.result.branch_taken;
+                predictor.update({resolved.instr.pc, *kind, taken, resolved.result.next_pc});
+            }
         }
     }
 
     PipelineSim::PipelineSim(mem::Memory& memory, const uint32_t entry_pc,
-                             const PipelineConfig config)
-        : memory_(memory), config_(config), pc_(entry_pc) {
+                             const PipelineConfig config,
+                             std::unique_ptr<predict::BranchPredictor> predictor)
+        : memory_(memory), config_(config), predictor_(std::move(predictor)), pc_(entry_pc) {
+        if (!predictor_) {
+            throw std::invalid_argument("PipelineSim: predictor must not be null");
+        }
         registers_.write(SP, initial_stack_pointer(memory.size()));
         state_.fetch_pc = entry_pc;
     }
@@ -129,11 +159,13 @@ namespace rv::sim {
         next.mem_wb = memory_stage(current.ex_mem, memory_);
         next.ex_mem =
             execute_stage(current.id_ex, current.ex_mem, current.mem_wb, config_.forwarding);
+        // Before IF below, so a prediction made this cycle sees this update.
+        train(*predictor_, next.ex_mem);
 
-        // A redirect squashes the two younger instructions (in ID and being
-        // fetched), including a stalled one or a fetch-fault token, and resumes
-        // fetching at the resolved target.
-        if (redirects(next.ex_mem)) {
+        // A misprediction squashes the two younger instructions (in ID and
+        // being fetched), including a stalled one or a fetch-fault token, and
+        // resumes fetching at the resolved target.
+        if (next.ex_mem.mispredicted) {
             next.fetch_pc = next.ex_mem.result.next_pc;
             next.fetch_suspended = false;
             ++counters_.flushes;
@@ -159,8 +191,10 @@ namespace rv::sim {
             next.fetch_pc = current.fetch_pc;
         } else {
             next.if_id = fetch_stage(memory_, current.fetch_pc);
+            next.if_id.predicted_next_pc = predictor_->predict_next_pc(current.fetch_pc);
             next.fetch_suspended = next.if_id.fetch_fault.has_value();
-            next.fetch_pc = next.fetch_suspended ? current.fetch_pc : current.fetch_pc + 4;
+            next.fetch_pc =
+                next.fetch_suspended ? current.fetch_pc : next.if_id.predicted_next_pc;
         }
 
         state_ = next;
@@ -214,6 +248,15 @@ namespace rv::sim {
         }
         pc_ = result.next_pc;
         ++instructions_retired_;
+        if (const std::optional<predict::ControlKind> kind = control_kind(instr.op)) {
+            if (*kind == predict::ControlKind::ConditionalBranch) {
+                ++counters_.branches;
+                counters_.branch_mispredictions += retiring.mispredicted ? 1 : 0;
+            } else {
+                ++counters_.jumps;
+                counters_.jump_mispredictions += retiring.mispredicted ? 1 : 0;
+            }
+        }
         return std::nullopt;
     }
 

@@ -15,10 +15,13 @@ include(GoogleTest)
 
 # Adds a GoogleTest executable linked against the core library and registers
 # each of its test cases with CTest. Extra arguments go to gtest_discover_tests.
+# Discovery runs each new executable once at build time; the default 5 s limit
+# was exceeded under parallel builds on macOS, so it is raised to 30 s. This
+# does not change the execution timeout of any test.
 function(rv_add_test test_name source_file)
     add_executable(${test_name} ${source_file})
     target_link_libraries(${test_name} PRIVATE rv_core rv_warnings gtest_main)
-    gtest_discover_tests(${test_name} ${ARGN})
+    gtest_discover_tests(${test_name} DISCOVERY_TIMEOUT 30 ${ARGN})
 endfunction()
 
 rv_add_test(test_decoder unit/isa/test_decoder.cpp)
@@ -31,6 +34,8 @@ rv_add_test(test_memory_access unit/sim/test_memory_access.cpp)
 # Timeout as a backstop: a deadlocked pipeline must not hang the test run.
 rv_add_test(test_pipeline_sim unit/sim/test_pipeline_sim.cpp PROPERTIES TIMEOUT 60)
 rv_add_test(test_hazard_unit unit/timing/test_hazard_unit.cpp)
+rv_add_test(test_not_taken_predictor unit/predict/test_not_taken_predictor.cpp)
+rv_add_test(test_bht_predictor unit/predict/test_bht_predictor.cpp)
 rv_add_test(test_loader unit/io/test_loader.cpp)
 rv_add_test(test_cli unit/sim/test_cli.cpp)
 
@@ -50,3 +55,7 @@ set_tests_properties(cli_runs_sum_loop_in_pipeline_mode PROPERTIES TIMEOUT 60)
 add_test(NAME cli_runs_sum_loop_without_forwarding
          COMMAND rv32i_simulator --mode pipeline --no-forwarding "${RV_BENCHMARK_DIR}/sum_loop.bin")
 set_tests_properties(cli_runs_sum_loop_without_forwarding PROPERTIES TIMEOUT 60)
+add_test(NAME cli_runs_sum_loop_with_not_taken_predictor
+         COMMAND rv32i_simulator --mode pipeline --predictor not-taken
+                 "${RV_BENCHMARK_DIR}/sum_loop.bin")
+set_tests_properties(cli_runs_sum_loop_with_not_taken_predictor PROPERTIES TIMEOUT 60)

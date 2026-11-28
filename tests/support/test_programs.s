@@ -216,3 +216,23 @@ ebreak
 ebreak
 lw    x1, 256(x0)
 add   x2, x1, x1
+
+# COUNTDOWN_FROM_FIVE
+addi  x1, x0, 5
+addi  x2, x0, 0
+add   x2, x2, x1
+addi  x1, x1, -1
+bne   x1, x0, -8
+ebreak
+
+# JUMP_IN_LOOP
+addi  x1, x0, 3
+jal   x0, 8
+addi  x4, x0, 9
+addi  x1, x1, -1
+bne   x1, x0, -12
+ebreak
+
+# BRANCH_BEHIND_STOP
+ebreak
+beq   x0, x0, 8

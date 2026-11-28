@@ -17,6 +17,7 @@ namespace rv::timing {
         bool valid = false;
         uint32_t pc = 0;
         uint32_t raw = 0;
+        uint32_t predicted_next_pc = 0;  // chosen in IF; checked in EX
         std::optional<mem::MemoryFault> fetch_fault;
     };
 
@@ -25,6 +26,7 @@ namespace rv::timing {
         isa::DecodedInstr instr;
         uint32_t rs1_value = 0;
         uint32_t rs2_value = 0;
+        uint32_t predicted_next_pc = 0;
         std::optional<mem::MemoryFault> fetch_fault;
     };
 
@@ -32,6 +34,7 @@ namespace rv::timing {
         bool valid = false;
         isa::DecodedInstr instr;
         arch::ExecResult result;
+        bool mispredicted = false;  // resolved next PC differs from the prediction
         std::optional<mem::MemoryFault> fetch_fault;
     };
 
@@ -39,6 +42,7 @@ namespace rv::timing {
         bool valid = false;
         isa::DecodedInstr instr;
         arch::ExecResult result;  // rd_value already extended for loads
+        bool mispredicted = false;
         std::optional<mem::MemoryFault> fetch_fault;
         std::optional<mem::MemoryFault> load_fault;
     };
