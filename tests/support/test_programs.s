@@ -142,3 +142,8 @@ sw    x1, 0(x5)
 # MISALIGNED_JUMP_TARGET
 addi  x5, x0, 0x102
 jalr  x1, 0(x5)
+
+# STORE_IN_FLIGHT_AT_LIMIT
+addi  x1, x0, 1
+sw    x2, 256(x0)
+ebreak

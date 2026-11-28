@@ -664,3 +664,29 @@ TEST(PipelineSimTest, MisalignedJumpTargetStopsWithoutLinkWrite) {
     EXPECT_EQ(sim.registers().read(1), initial_x1);
     EXPECT_EQ(sim.instructions_retired(), 1u);
 }
+
+TEST(PipelineSimTest, InFlightStoreDoesNotCommitAtTheLimitAndCommitsOnResume) {
+    Memory memory;
+    load_program(memory, STORE_IN_FLIGHT_AT_LIMIT);
+    PipelineSim sim(memory);
+    const uint32_t stored_value = sim.registers().read(SP);
+
+    Memory oracle_memory;
+    load_program(oracle_memory, STORE_IN_FLIGHT_AT_LIMIT);
+    FunctionalSim oracle(oracle_memory);
+
+    ASSERT_EQ(sim.run(1).reason, StopReason::InstructionLimit);
+    ASSERT_EQ(oracle.run(1).reason, StopReason::InstructionLimit);
+    EXPECT_EQ(sim.counters().cycles, 5u);
+    ASSERT_TRUE(sim.state().mem_wb.valid);
+    EXPECT_EQ(sim.state().mem_wb.instr.raw, SW_X2_256_X0);
+    EXPECT_EQ(memory.load32(0x100), 0u);
+    EXPECT_TRUE(memory.bytes() == oracle_memory.bytes());
+
+    const StopInfo stop = sim.run();
+    ASSERT_EQ(oracle.run().reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop.reason, StopReason::Breakpoint);
+    EXPECT_EQ(memory.load32(0x100), stored_value);
+    EXPECT_EQ(sim.instructions_retired(), 2u);
+    EXPECT_TRUE(memory.bytes() == oracle_memory.bytes());
+}
