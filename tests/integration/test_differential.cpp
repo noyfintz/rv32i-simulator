@@ -148,3 +148,7 @@ TEST(DifferentialTest, StopPrograms) {
     expect_identical_execution(memory_with_program(FETCH_FAULT_ON_WRONG_PATH, 16));
     expect_identical_execution(memory_with_program(INDEPENDENT_ADDS), 2);  // misaligned entry
 }
+
+TEST(DifferentialTest, UnknownSyscall) {
+    expect_identical_execution(memory_with_program(rv::test::programs::UNKNOWN_SYSCALL));
+}

@@ -147,3 +147,7 @@ jalr  x1, 0(x5)
 addi  x1, x0, 1
 sw    x2, 256(x0)
 ebreak
+
+# UNKNOWN_SYSCALL
+addi  x17, x0, 64
+ecall

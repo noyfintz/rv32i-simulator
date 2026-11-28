@@ -51,6 +51,7 @@ namespace rv::test::programs {
     constexpr uint32_t ADDI_X5_X0_0x102 = 0x10200293; // addi x5, x0, 0x102
     constexpr uint32_t JALR_X1_0_X5 = 0x000280e7;     // jalr x1, 0(x5)
     constexpr uint32_t SW_X2_256_X0 = 0x10202023;     // sw x2, 256(x0)
+    constexpr uint32_t ADDI_X17_X0_64 = 0x04000893;   // addi x17, x0, 64
 
     inline const std::vector<uint32_t> INDEPENDENT_ADDS = {
         ADDI_X1_X0_1, ADDI_X2_X0_2, ADDI_X3_X0_3, ADDI_X4_X0_4, EBREAK};
@@ -127,4 +128,6 @@ namespace rv::test::programs {
     // The store has no dependency (x2 is sp), so after run(1) it is in MEM/WB.
     inline const std::vector<uint32_t> STORE_IN_FLIGHT_AT_LIMIT = {ADDI_X1_X0_1, SW_X2_256_X0,
                                                                    EBREAK};
+
+    inline const std::vector<uint32_t> UNKNOWN_SYSCALL = {ADDI_X17_X0_64, ECALL};
 }
