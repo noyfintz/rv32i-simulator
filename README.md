@@ -40,8 +40,9 @@ the correctness of the pipeline.
 - **Five-stage pipeline** (IF, ID, EX, MEM, WB), in order and cycle by cycle,
   with [operand forwarding](#forwarding) and a one-cycle load-use stall.
   Forwarding can be turned off (`--no-forwarding`), in which case a dependent
-  instruction waits in ID until its producer writes back. Fetch assumes
-  branches are not taken; a redirect costs two cycles. The pipeline counts
+  instruction waits in ID until its producer writes back. Fetch assumes the
+  next instruction is at pc + 4; each redirect costs two cycles (the redirect
+  penalty). The pipeline counts
   cycles, stall cycles and flushes, and stops on exactly the same instruction
   with the same state as the functional simulator.
 - **Differential test** that runs both simulators side by side and compares
@@ -90,8 +91,8 @@ the correctness of the pipeline.
      (pc + 4)         stall on load-                                    stops
                       use hazards       ^      ^
        ^                                |      |
-       |                                |      +-- MEM/WB -> EX (two ahead, incl. loads)
-       |                                +--------- EX/MEM -> EX (one ahead, not loads)
+       |                                |      +-- MEM/WB -> EX (producer in WB, incl. load data)
+       |                                +--------- EX/MEM -> EX (producer in MEM, not a load)
        |                                  |
        +------------- redirect -----------+   next PC != pc + 4: squash ID and IF
 ```
@@ -112,19 +113,23 @@ Every source operand is used in EX: ALU inputs, the load and store address,
 store data, branch comparisons and the JALR base. So all forwarding goes into
 EX:
 
-| Path | Source | Destination | Available when |
+| Path | Producer is in, during the consumer's EX cycle | Value forwarded | Destination |
 |---|---|---|---|
-| EX/MEM → EX | result of the instruction one ahead (now in MEM) | rs1 and rs2 of the instruction in EX | the next cycle after it executes; **not for loads**, whose data is read in MEM |
-| MEM/WB → EX | result of the instruction two ahead (now in WB), including load data | rs1 and rs2 in EX | two cycles after it executes |
-| register file | value read in ID | — | three or more instructions apart (WB writes before ID reads) |
+| EX/MEM → EX | EX/MEM (it executed in the previous cycle) | its ALU result, link address or LUI/AUIPC value; **not a load**, whose data is only read in MEM | rs1 and rs2 of the instruction in EX |
+| MEM/WB → EX | MEM/WB (being written back this cycle) | its result, including loaded data | rs1 and rs2 of the instruction in EX |
+| register file | already written back | value read in ID (WB writes the register file before ID reads it) | — |
 
-When both pipeline registers write the same register, EX/MEM wins because it
-holds the younger value. `x0` is never forwarded.
+Without stalls, these positions correspond to producers one, two, and three
+or more instructions ahead. When both EX/MEM and MEM/WB write the consumer's
+register, EX/MEM wins because it holds the younger value. `x0` is never
+forwarded.
 
-**Load-use stall.** An instruction directly behind a load that uses the
-loaded value, as an ALU operand, an address, store data, a branch operand or
-a JALR base, waits one cycle in ID; then the value comes from MEM/WB. A load
-two instructions ahead needs no stall.
+**Load-use stall.** If the instruction in ID reads a register written by a
+load in ID/EX, it waits one cycle in ID. This covers every use: an ALU
+operand, a load or store address, store data, a branch operand or a JALR
+base. After the stall the load is in MEM/WB when the consumer reaches EX, and
+its data is forwarded from there. A load that is already in EX/MEM while the
+consumer is in ID needs no stall.
 
 **Not implemented:**
 
@@ -134,10 +139,11 @@ two instructions ahead needs no stall.
   cycle.
 - Forwarding into ID. It isn't needed, because branches resolve in EX.
 
-**Redirect penalty.** Fetch assumes the next instruction is at pc + 4. When an
-instruction resolves a different next PC in EX (a taken branch to another
-address, a JAL or a JALR), the two younger instructions are squashed: two
-cycles lost per redirect. A taken branch to pc + 4 causes no redirect.
+**Redirect penalty.** Fetch assumes the next instruction is at pc + 4. A
+redirect happens when an instruction resolves a different next PC in EX: a
+taken branch to any other address, a JAL or a JALR. The two younger
+instructions (in ID and being fetched) are squashed, so each redirect costs
+two cycles. A taken branch to pc + 4 does not redirect and costs nothing.
 
 With `--no-forwarding` the pipeline uses no forwarding paths: an instruction
 waits in ID until its producer has written back, up to two stall cycles.
@@ -247,7 +253,7 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 215 tests: unit tests for each component (including the hazard
+There are 216 tests: unit tests for each component (including the hazard
 unit), cycle-exact pipeline tests with and without forwarding (fill, stalls,
 forwarding paths, flushes, faults, split and resumed runs), the differential
 test in both configurations, end-to-end runs of the three programs, and four
@@ -289,9 +295,11 @@ for program in sum_loop fibonacci bubble_sort; do
 done
 ```
 
-With forwarding, the remaining cycles above one per instruction come from
-load-use stalls, two-cycle redirects on taken branches and jumps, and the four
-cycles it takes to fill the pipeline.
+Cycles beyond one per retired instruction come from: the four cycles it takes
+to fill the pipeline; the stopping instruction (here the exiting `ECALL`),
+which goes through all five stages and takes one more cycle but does not
+retire; stall cycles; and the two-cycle redirect penalty. With forwarding the
+stalls are load-use stalls only.
 
 Each program checks its own result and exits with 0 on success. They are
 written in C (`benchmarks/programs/`) and compiled for plain RV32I, so they
@@ -308,8 +316,8 @@ Done:
 - Pure `execute()` shared by all simulators
 - Functional simulator with precise traps and an instruction limit
 - Flat binary loader, command-line driver, self-checking test programs
-- Five-stage pipeline without forwarding: dependency stalls, not-taken fetch
-  with flush on redirect, precise stops, cycle/stall/flush counters
+- Five-stage pipeline without forwarding: dependency stalls, fetch at pc + 4
+  with a flush on each redirect, precise stops, cycle/stall/flush counters
 - Differential test against the functional simulator
 - Forwarding from EX/MEM and MEM/WB with a one-cycle load-use stall,
   switchable with `--no-forwarding`; differential test in both configurations
