@@ -1,0 +1,11 @@
+# Source of the ENCODED_* constants in test_cli.cpp. Not part of the build.
+#
+# Regenerate (LLVM with the RISC-V backend, e.g. Homebrew llvm):
+#   /opt/homebrew/opt/llvm/bin/llvm-mc --triple=riscv32 --show-encoding \
+#       tests/unit/sim/cli_programs.s
+
+addi  x17, x0, 93
+addi  x10, x0, 42
+addi  x10, x0, 0x1ff
+ecall
+jal   x0, 0

@@ -1,12 +1,10 @@
-/**
- * @file main.cpp
- * @brief Main program for the RV32I simulator.
- */
-#include "rv/version.hpp"
 #include <iostream>
-#include <cstdio>
+#include <string>
+#include <vector>
 
-int main() {
-    std::printf("rv32i_simulator v%s\n", rv::version());
-    return 0;
+#include "rv/sim/cli.hpp"
+
+int main(int argc, char* argv[]) {
+    const std::vector<std::string> arguments(argv + 1, argv + argc);
+    return rv::sim::run_cli(arguments, std::cout, std::cerr);
 }
