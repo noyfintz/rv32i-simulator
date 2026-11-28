@@ -32,6 +32,7 @@ rv_add_test(test_memory_access unit/sim/test_memory_access.cpp)
 rv_add_test(test_pipeline_sim unit/sim/test_pipeline_sim.cpp PROPERTIES TIMEOUT 60)
 rv_add_test(test_hazard_unit unit/timing/test_hazard_unit.cpp)
 rv_add_test(test_not_taken_predictor unit/predict/test_not_taken_predictor.cpp)
+rv_add_test(test_bht_predictor unit/predict/test_bht_predictor.cpp)
 rv_add_test(test_loader unit/io/test_loader.cpp)
 rv_add_test(test_cli unit/sim/test_cli.cpp)
 

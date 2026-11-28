@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 
 // Branch prediction policies for the pipeline's fetch stage. A predictor only
@@ -28,4 +29,8 @@ namespace rv::predict {
 
         virtual std::string name() const = 0;
     };
+
+    // "not-taken" or "bht" (default table sizes). Throws std::invalid_argument
+    // for any other name.
+    std::unique_ptr<BranchPredictor> make_predictor(const std::string& name);
 }
