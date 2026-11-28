@@ -9,3 +9,4 @@ addi  x10, x0, 42
 addi  x10, x0, 0x1ff
 ecall
 jal   x0, 0
+ebreak

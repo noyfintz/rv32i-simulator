@@ -43,3 +43,5 @@ target_compile_definitions(test_differential PRIVATE RV_BENCHMARK_DIR="${RV_BENC
 add_test(NAME cli_prints_version COMMAND rv32i_simulator --version)
 set_tests_properties(cli_prints_version PROPERTIES PASS_REGULAR_EXPRESSION "^rv32i_simulator ")
 add_test(NAME cli_runs_sum_loop COMMAND rv32i_simulator "${RV_BENCHMARK_DIR}/sum_loop.bin")
+add_test(NAME cli_runs_sum_loop_in_pipeline_mode
+         COMMAND rv32i_simulator --mode pipeline "${RV_BENCHMARK_DIR}/sum_loop.bin")

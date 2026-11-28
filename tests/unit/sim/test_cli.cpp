@@ -22,6 +22,7 @@ namespace {
     constexpr uint32_t ENCODED_ADDI_X10_X0_0x1FF = 0x1ff00513; // addi x10, x0, 0x1ff
     constexpr uint32_t ENCODED_ECALL = 0x00000073;             // ecall
     constexpr uint32_t ENCODED_JAL_X0_0 = 0x0000006f;          // jal x0, 0
+    constexpr uint32_t ENCODED_EBREAK = 0x00100073;            // ebreak
     constexpr uint32_t ENCODED_ALL_ONES = 0xffffffff;
 
     // Writes instruction words little-endian to file.
@@ -113,10 +114,9 @@ TEST(CliTest, RequiresExactlyOneProgram) {
     EXPECT_TRUE(capture_usage_error({"a.bin", "b.bin"}).has_value());
 }
 
-TEST(CliTest, OnlyFunctionalModeIsAvailable) {
-    const auto pipeline = capture_usage_error({"--mode", "pipeline", "p.bin"});
-    ASSERT_TRUE(pipeline.has_value());
-    EXPECT_TRUE(contains(pipeline->what(), "not implemented")) << pipeline->what();
+TEST(CliTest, ModeSelectsTheExecutionBackEnd) {
+    EXPECT_EQ(parse_cli({"--mode", "functional", "p.bin"}).mode, Mode::Functional);
+    EXPECT_EQ(parse_cli({"--mode", "pipeline", "p.bin"}).mode, Mode::Pipeline);
     EXPECT_TRUE(capture_usage_error({"--mode", "turbo", "p.bin"}).has_value());
 }
 
@@ -193,4 +193,34 @@ TEST(CliTest, HelpAndVersionPrintToStandardOutput) {
     const CliRun version = run({"--version"});
     EXPECT_EQ(version.status, 0);
     EXPECT_TRUE(contains(version.out, rv::version())) << version.out;
+}
+
+// --- Pipeline mode ---------------------------------------------------------------
+
+TEST(CliTest, PipelineModeReportsCyclesAndCpi) {
+    const TempFile program;
+    write_program(program, {ENCODED_ADDI_X17_X0_93, ENCODED_ADDI_X10_X0_42, ENCODED_ECALL});
+    const CliRun result = run({"--mode", "pipeline", program.path()});
+    EXPECT_EQ(result.status, 42);
+    EXPECT_TRUE(contains(result.err,
+                         "exited with code 42; 2 instructions retired; 7 cycles, CPI 3.50"))
+        << result.err;
+}
+
+TEST(CliTest, PipelineCpiIsNotAvailableWhenNothingRetired) {
+    const TempFile program;
+    write_program(program, {ENCODED_EBREAK});
+    const CliRun result = run({"--mode", "pipeline", program.path()});
+    EXPECT_EQ(result.status, 1);
+    EXPECT_TRUE(contains(result.err,
+                         "breakpoint at pc 0x00000000; 0 instructions retired; 5 cycles, CPI N/A"))
+        << result.err;
+}
+
+TEST(CliTest, FunctionalModeDoesNotReportCycles) {
+    const TempFile program;
+    write_program(program, {ENCODED_ADDI_X17_X0_93, ENCODED_ADDI_X10_X0_42, ENCODED_ECALL});
+    const CliRun result = run({"--mode", "functional", program.path()});
+    EXPECT_EQ(result.status, 42);
+    EXPECT_FALSE(contains(result.err, "cycles")) << result.err;
 }
