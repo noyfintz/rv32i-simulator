@@ -21,7 +21,7 @@ namespace rv::sim {
         std::optional<mem::MemoryFault> memory_fault;  // FetchFault, MemoryFault
     };
 
-    // One-line, description of why the simulator stopped.
+    // One-line description of why the simulator stopped.
     std::string describe(const StopInfo& stop);
 
     /**
