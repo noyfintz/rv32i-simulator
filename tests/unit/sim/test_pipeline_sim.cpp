@@ -857,6 +857,29 @@ TEST(PipelineSimTest, LoadToJalrStallsOneCycle) {
     EXPECT_EQ(sim.counters().cycles, 10u);
 }
 
+TEST(PipelineSimTest, StallBehindAStoppingInstructionIsCountedButCostsNoCycle) {
+    // stall_cycles counts cycles in which ID held an instruction, including one
+    // that never retires; the run still stops when a lone ebreak would.
+    Memory memory;
+    load_program(memory, STALL_BEHIND_STOPPING_INSTRUCTION);
+    PipelineSim sim(memory);
+
+    Memory lone_memory;
+    load_program(lone_memory, {EBREAK});
+    PipelineSim lone(lone_memory);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 5);
+    ASSERT_TRUE(stop.has_value());
+    ASSERT_TRUE(run_cycles(lone, 5).has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 0u);
+    EXPECT_EQ(sim.instructions_retired(), 0u);
+    EXPECT_EQ(sim.counters().stall_cycles, 1u);
+    EXPECT_EQ(lone.counters().stall_cycles, 0u);
+    EXPECT_EQ(sim.counters().cycles, lone.counters().cycles);
+    EXPECT_EQ(sim.counters().cycles, 5u);
+}
+
 TEST(PipelineSimTest, LoadTwoAheadIsForwardedWithoutStalling) {
     Memory memory;
     load_program(memory, LOAD_TWO_AHEAD_OF_USE);

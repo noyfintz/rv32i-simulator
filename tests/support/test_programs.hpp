@@ -178,4 +178,8 @@ namespace rv::test::programs {
     // Memory at 0x100 holds the store address; the data is sp.
     inline const std::vector<uint32_t> LOAD_THEN_STORE_TO_LOADED_ADDRESS = {LW_X1_256_X0,
                                                                             SW_X2_0_X1, EBREAK};
+
+    // The add stalls on the load (cycle 4) while the older ebreak is about to stop.
+    inline const std::vector<uint32_t> STALL_BEHIND_STOPPING_INSTRUCTION = {EBREAK, LW_X1_256_X0,
+                                                                            ADD_X2_X1_X1};
 }

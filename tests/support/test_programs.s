@@ -211,3 +211,8 @@ ebreak
 lw    x1, 256(x0)
 sw    x2, 0(x1)
 ebreak
+
+# STALL_BEHIND_STOPPING_INSTRUCTION
+ebreak
+lw    x1, 256(x0)
+add   x2, x1, x1
