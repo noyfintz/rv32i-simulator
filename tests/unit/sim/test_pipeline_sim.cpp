@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -119,6 +120,10 @@ namespace {
         EXPECT_EQ(a.counters().cycles, b.counters().cycles);
         EXPECT_EQ(a.counters().stall_cycles, b.counters().stall_cycles);
         EXPECT_EQ(a.counters().flushes, b.counters().flushes);
+        EXPECT_EQ(a.counters().branches, b.counters().branches);
+        EXPECT_EQ(a.counters().branch_mispredictions, b.counters().branch_mispredictions);
+        EXPECT_EQ(a.counters().jumps, b.counters().jumps);
+        EXPECT_EQ(a.counters().jump_mispredictions, b.counters().jump_mispredictions);
     }
 }
 
@@ -1041,6 +1046,11 @@ namespace {
         EXPECT_TRUE(run_cycles(sim, max_cycles).has_value());
         return log;
     }
+}
+
+TEST(PipelineSimTest, RejectsANullPredictor) {
+    Memory memory;
+    EXPECT_THROW(PipelineSim(memory, 0, PipelineConfig{}, nullptr), std::invalid_argument);
 }
 
 TEST(PipelineSimTest, BhtPredictorIsTheDefault) {
