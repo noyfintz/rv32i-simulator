@@ -96,6 +96,11 @@ evaluating WB first and IF last, so WB writes the register file before ID
 reads it. Memory is ideal: one cycle per access and separate fetch, load and
 store ports, so there are no structural stalls.
 
+Self-modifying code is not supported. An instruction fetched before an older
+store overwrites it runs with the old encoding, which can differ from the
+functional simulator. RISC-V requires `FENCE.I` (the Zifencei extension) for
+code that modifies itself, and it is not implemented.
+
 Design decisions:
 
 - **Computing is separate from committing.** `execute()` only describes what
@@ -198,7 +203,7 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 174 tests: unit tests for each component, cycle-exact pipeline
+There are 176 tests: unit tests for each component, cycle-exact pipeline
 tests (fill, stalls, flushes, faults, split and resumed runs), the
 differential test, end-to-end runs of the three programs, and three smoke
 tests of the executable. The instruction encodings used by the `execute()`,
