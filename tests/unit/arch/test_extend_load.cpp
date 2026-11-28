@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include "rv/arch/execute.hpp"
 
+#include <stdexcept>
+
 using namespace rv::arch;
 
 namespace {
@@ -48,4 +50,11 @@ TEST(ExtendLoadTest, ZeroStaysZero) {
         EXPECT_EQ(extend_load(0, width, SIGNED), 0u);
         EXPECT_EQ(extend_load(0, width, UNSIGNED), 0u);
     }
+}
+
+// An out-of-range width is a simulator bug: it must fail even under NDEBUG.
+TEST(ExtendLoadTest, RejectsInvalidWidth) {
+    const auto invalid_width = static_cast<AccessWidth>(3);
+    EXPECT_THROW(extend_load(0x12345678u, invalid_width, SIGNED), std::logic_error);
+    EXPECT_THROW(extend_load(0x12345678u, invalid_width, UNSIGNED), std::logic_error);
 }

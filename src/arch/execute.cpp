@@ -1,6 +1,8 @@
 #include "rv/arch/execute.hpp"
 
 #include <cassert>
+#include <stdexcept>
+#include <string>
 
 namespace rv::arch {
     namespace {
@@ -16,13 +18,17 @@ namespace rv::arch {
         // implementation-defined signed conversions or shifts in C++17.
         // ------------------------------------------------------------------
 
+        // An invalid width is a simulator bug: throws std::logic_error, also in
+        // Release builds. The switch stays default-less so -Wswitch flags any
+        // new AccessWidth.
         constexpr uint32_t truncate_to_width(const uint32_t value, const AccessWidth width) {
             switch (width) {
                 case AccessWidth::Byte: return value & 0xFFu;
                 case AccessWidth::Half: return value & 0xFFFFu;
                 case AccessWidth::Word: return value;
             }
-            return value;
+            throw std::logic_error("truncate_to_width: invalid AccessWidth " +
+                                   std::to_string(static_cast<unsigned>(width)));
         }
 
         constexpr uint32_t sign_extend_from(const uint32_t value, const uint32_t bit_count) {
