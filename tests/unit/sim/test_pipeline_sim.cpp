@@ -2,10 +2,13 @@
 #include "rv/sim/pipeline_sim.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "../../support/test_programs.hpp"
+#include "rv/predict/not_taken_predictor.hpp"
 
 using namespace rv::sim;
 using namespace rv::test::programs;
@@ -83,22 +86,26 @@ namespace {
         EXPECT_EQ(left.if_id.valid, right.if_id.valid);
         EXPECT_EQ(left.if_id.pc, right.if_id.pc);
         EXPECT_EQ(left.if_id.raw, right.if_id.raw);
+        EXPECT_EQ(left.if_id.predicted_next_pc, right.if_id.predicted_next_pc);
         expect_same_fault(left.if_id.fetch_fault, right.if_id.fetch_fault);
 
         EXPECT_EQ(left.id_ex.valid, right.id_ex.valid);
         expect_same_instr(left.id_ex.instr, right.id_ex.instr);
         EXPECT_EQ(left.id_ex.rs1_value, right.id_ex.rs1_value);
         EXPECT_EQ(left.id_ex.rs2_value, right.id_ex.rs2_value);
+        EXPECT_EQ(left.id_ex.predicted_next_pc, right.id_ex.predicted_next_pc);
         expect_same_fault(left.id_ex.fetch_fault, right.id_ex.fetch_fault);
 
         EXPECT_EQ(left.ex_mem.valid, right.ex_mem.valid);
         expect_same_instr(left.ex_mem.instr, right.ex_mem.instr);
         expect_same_result(left.ex_mem.result, right.ex_mem.result);
+        EXPECT_EQ(left.ex_mem.mispredicted, right.ex_mem.mispredicted);
         expect_same_fault(left.ex_mem.fetch_fault, right.ex_mem.fetch_fault);
 
         EXPECT_EQ(left.mem_wb.valid, right.mem_wb.valid);
         expect_same_instr(left.mem_wb.instr, right.mem_wb.instr);
         expect_same_result(left.mem_wb.result, right.mem_wb.result);
+        EXPECT_EQ(left.mem_wb.mispredicted, right.mem_wb.mispredicted);
         expect_same_fault(left.mem_wb.fetch_fault, right.mem_wb.fetch_fault);
         expect_same_fault(left.mem_wb.load_fault, right.mem_wb.load_fault);
     }
@@ -408,9 +415,10 @@ TEST(PipelineSimTest, LoadedValueIsAvailableAfterTheLoadWritesBackWithoutForward
     EXPECT_EQ(sim.counters().stall_cycles, 2u);
 }
 
-// --- Control flow: predict not-taken, redirect from EX ---------------------------
-// A redirect (resolved next PC != pc + 4) squashes the two younger instructions
-// (in ID and being fetched): a two-cycle penalty.
+// --- Control flow: redirect from EX ---------------------------------------------
+// Each control instruction here runs once, so the BTB misses and fetch continues
+// at pc + 4 with either predictor. A redirect (resolved next PC != predicted)
+// squashes the two younger instructions (in ID and being fetched): two cycles.
 
 TEST(PipelineSimTest, TakenBranchRedirectsAndCostsTwoCycles) {
     Memory memory;
@@ -984,4 +992,181 @@ TEST(PipelineSimTest, SplitRunsWithLoadUseStallsAndFlushesMatchInBothConfigurati
         expect_same_architectural_state(split, split_memory, direct, direct_memory);
         expect_same_latches(split, direct);
     }
+}
+
+// --- Branch prediction ------------------------------------------------------------
+
+namespace {
+    std::unique_ptr<rv::predict::BranchPredictor> not_taken() {
+        return std::make_unique<rv::predict::NotTakenPredictor>();
+    }
+
+    // Predicts given next PCs for given PCs (pc + 4 otherwise); learns nothing.
+    class ScriptedPredictor final : public rv::predict::BranchPredictor {
+    public:
+        ScriptedPredictor(const uint32_t pc, const uint32_t next_pc)
+            : pc_(pc), next_pc_(next_pc) {}
+        uint32_t predict_next_pc(const uint32_t pc) const override {
+            return pc == pc_ ? next_pc_ : pc + 4;
+        }
+        void update(const rv::predict::ResolvedControl&) override {}
+        std::string name() const override { return "scripted"; }
+
+    private:
+        uint32_t pc_;
+        uint32_t next_pc_;
+    };
+
+    // Not-taken predictions; records every update.
+    class RecordingPredictor final : public rv::predict::BranchPredictor {
+    public:
+        explicit RecordingPredictor(std::vector<rv::predict::ResolvedControl>& log) : log_(log) {}
+        uint32_t predict_next_pc(const uint32_t pc) const override { return pc + 4; }
+        void update(const rv::predict::ResolvedControl& resolved) override {
+            log_.push_back(resolved);
+        }
+        std::string name() const override { return "recording"; }
+
+    private:
+        std::vector<rv::predict::ResolvedControl>& log_;
+    };
+
+    std::vector<rv::predict::ResolvedControl> updates_for(const std::vector<uint32_t>& program,
+                                                          const uint64_t max_cycles) {
+        std::vector<rv::predict::ResolvedControl> log;
+        Memory memory;
+        load_program(memory, program);
+        PipelineSim sim(memory, 0, PipelineConfig{},
+                        std::make_unique<RecordingPredictor>(log));
+        EXPECT_TRUE(run_cycles(sim, max_cycles).has_value());
+        return log;
+    }
+}
+
+TEST(PipelineSimTest, BhtPredictorIsTheDefault) {
+    Memory memory;
+    EXPECT_EQ(PipelineSim(memory).predictor().name(), "bht");
+}
+
+TEST(PipelineSimTest, NotTakenPredictorRedirectsOnEveryTakenLoopBranch) {
+    // 17 retired + 4 fill + 1 stopping ebreak + 2 x 4 redirects (four taken bne).
+    Memory memory;
+    load_program(memory, COUNTDOWN_FROM_FIVE);
+    PipelineSim sim(memory, 0, PipelineConfig{}, not_taken());
+
+    ASSERT_TRUE(run_cycles(sim, 30).has_value());
+    EXPECT_EQ(sim.registers().read(2), 15u);
+    EXPECT_EQ(sim.counters().flushes, 4u);
+    EXPECT_EQ(sim.counters().cycles, 30u);
+}
+
+TEST(PipelineSimTest, BhtPredictsTheLoopBranchAfterItsFirstExecution) {
+    // Redirects only on the first bne (BTB miss) and the loop exit (predicted taken).
+    Memory memory;
+    load_program(memory, COUNTDOWN_FROM_FIVE);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 26).has_value());
+    EXPECT_EQ(sim.registers().read(2), 15u);
+    EXPECT_EQ(sim.counters().flushes, 2u);
+    EXPECT_EQ(sim.counters().cycles, 26u);
+}
+
+TEST(PipelineSimTest, BhtPredictsAJumpAfterItsFirstExecution) {
+    // Redirects: the first jal, the first bne and the loop exit; 10 retired.
+    Memory memory;
+    load_program(memory, JUMP_IN_LOOP);
+    PipelineSim sim(memory);
+
+    ASSERT_TRUE(run_cycles(sim, 21).has_value());
+    EXPECT_EQ(sim.registers().read(1), 0u);
+    EXPECT_EQ(sim.registers().read(4), 0u);  // always skipped
+    EXPECT_EQ(sim.instructions_retired(), 10u);
+    EXPECT_EQ(sim.counters().flushes, 3u);
+    EXPECT_EQ(sim.counters().cycles, 21u);
+}
+
+TEST(PipelineSimTest, MispredictionIntoAFetchFaultIsSquashedAndFetchResumes) {
+    // The addi at 0 is predicted to jump to 0x1000 (outside memory): the fetch
+    // there faults on the wrong path; the redirect in cycle 3 squashes it.
+    Memory memory(64);
+    load_program(memory, INDEPENDENT_ADDS);
+    PipelineSim sim(memory, 0, PipelineConfig{}, std::make_unique<ScriptedPredictor>(0, 0x1000));
+
+    ASSERT_FALSE(run_cycles(sim, 2).has_value());
+    EXPECT_TRUE(sim.state().if_id.fetch_fault.has_value());
+    EXPECT_EQ(sim.state().if_id.pc, 0x1000u);
+    EXPECT_TRUE(sim.state().fetch_suspended);
+
+    ASSERT_FALSE(sim.step_cycle().has_value());
+    EXPECT_FALSE(sim.state().fetch_suspended);
+    EXPECT_FALSE(sim.state().if_id.valid);
+    EXPECT_EQ(sim.state().fetch_pc, 4u);
+
+    const std::optional<StopInfo> stop = run_cycles(sim, 8);
+    ASSERT_TRUE(stop.has_value());
+    EXPECT_EQ(stop->reason, StopReason::Breakpoint);
+    EXPECT_EQ(stop->pc, 16u);
+    EXPECT_EQ(sim.instructions_retired(), 4u);
+    EXPECT_EQ(sim.counters().flushes, 1u);
+    EXPECT_EQ(sim.counters().cycles, 11u);
+}
+
+TEST(PipelineSimTest, ResolvedControlInstructionsUpdateThePredictor) {
+    const auto taken = updates_for(TAKEN_BRANCH, 9);
+    ASSERT_EQ(taken.size(), 1u);
+    EXPECT_EQ(taken[0].pc, 0u);
+    EXPECT_EQ(taken[0].kind, rv::predict::ControlKind::ConditionalBranch);
+    EXPECT_TRUE(taken[0].taken);
+    EXPECT_EQ(taken[0].target, 8u);
+
+    const auto not_taken_branch = updates_for(NOT_TAKEN_BRANCH, 7);
+    ASSERT_EQ(not_taken_branch.size(), 1u);
+    EXPECT_FALSE(not_taken_branch[0].taken);
+
+    const auto jal = updates_for(JAL_SKIPS_ONE, 8);
+    ASSERT_EQ(jal.size(), 1u);
+    EXPECT_EQ(jal[0].kind, rv::predict::ControlKind::Jal);
+    EXPECT_EQ(jal[0].target, 8u);
+
+    EXPECT_TRUE(updates_for(INDEPENDENT_ADDS, 9).empty());
+}
+
+TEST(PipelineSimTest, TrappingControlInstructionsDoNotUpdateThePredictor) {
+    EXPECT_TRUE(updates_for(MISALIGNED_JUMP_TARGET, 10).empty());
+}
+
+TEST(PipelineSimTest, SplitRunsWithTheBhtPredictorMatchAnUninterruptedRun) {
+    Memory whole_memory;
+    load_program(whole_memory, JUMP_IN_LOOP);
+    PipelineSim whole(whole_memory);
+    const StopInfo whole_stop = whole.run();
+    ASSERT_EQ(whole_stop.reason, StopReason::Breakpoint);
+    ASSERT_EQ(whole.counters().cycles, 21u);
+
+    for (const std::vector<uint64_t>& limits :
+         {std::vector<uint64_t>(11, 1), {4, 3, 100}, {9, 1, 1}}) {
+        Memory split_memory;
+        load_program(split_memory, JUMP_IN_LOOP);
+        PipelineSim split(split_memory);
+        StopInfo split_stop;
+        for (const uint64_t limit : limits) {
+            split_stop = split.run(limit);
+        }
+        EXPECT_EQ(split_stop.reason, whole_stop.reason);
+        EXPECT_EQ(split_stop.pc, whole_stop.pc);
+        expect_same_architectural_state(split, split_memory, whole, whole_memory);
+    }
+
+    Memory direct_memory;
+    load_program(direct_memory, JUMP_IN_LOOP);
+    PipelineSim direct(direct_memory);
+    ASSERT_EQ(direct.run(6).reason, StopReason::InstructionLimit);
+    Memory split_memory;
+    load_program(split_memory, JUMP_IN_LOOP);
+    PipelineSim split(split_memory);
+    ASSERT_EQ(split.run(2).reason, StopReason::InstructionLimit);
+    ASSERT_EQ(split.run(4).reason, StopReason::InstructionLimit);
+    expect_same_architectural_state(split, split_memory, direct, direct_memory);
+    expect_same_latches(split, direct);
 }

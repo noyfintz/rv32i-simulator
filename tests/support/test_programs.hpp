@@ -182,4 +182,17 @@ namespace rv::test::programs {
     // The add stalls on the load (cycle 4) while the older ebreak is about to stop.
     inline const std::vector<uint32_t> STALL_BEHIND_STOPPING_INSTRUCTION = {EBREAK, LW_X1_256_X0,
                                                                             ADD_X2_X1_X1};
+
+    // --- Branch prediction ---
+
+    // x2 = 5 + 4 + 3 + 2 + 1; the bne at 16 is taken four times, then falls through.
+    inline const std::vector<uint32_t> COUNTDOWN_FROM_FIVE = {ADDI_X1_X0_5,    ADDI_X2_X0_0,
+                                                              ADD_X2_X2_X1,    ADDI_X1_X1_NEG1,
+                                                              BNE_X1_X0_NEG8, EBREAK};
+
+    // 0: addi x1, x0, 3   4: jal x0, 8   8: addi x4, x0, 9 (always skipped)
+    // 12: addi x1, x1, -1   16: bne x1, x0, -12 (to 4)   20: ebreak
+    inline const std::vector<uint32_t> JUMP_IN_LOOP = {ADDI_X1_X0_3,    JAL_X0_8,
+                                                       ADDI_X4_X0_9,    ADDI_X1_X1_NEG1,
+                                                       BNE_X1_X0_NEG12, EBREAK};
 }

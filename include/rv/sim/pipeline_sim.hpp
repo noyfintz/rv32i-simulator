@@ -1,9 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 #include "rv/arch/register_file.hpp"
 #include "rv/mem/memory.hpp"
+#include "rv/predict/bht_predictor.hpp"
+#include "rv/predict/branch_predictor.hpp"
 #include "rv/sim/functional_sim.hpp"
 #include "rv/sim/stop.hpp"
 #include "rv/timing/pipeline_registers.hpp"
@@ -49,8 +52,10 @@ namespace rv::sim {
      */
     class PipelineSim {
     public:
-        explicit PipelineSim(mem::Memory& memory, uint32_t entry_pc = 0,
-                             PipelineConfig config = {});
+        // predictor must not be null (std::invalid_argument).
+        explicit PipelineSim(mem::Memory& memory, uint32_t entry_pc = 0, PipelineConfig config = {},
+                             std::unique_ptr<predict::BranchPredictor> predictor =
+                                 std::make_unique<predict::BhtPredictor>());
 
         // Advances one clock cycle. Returns nullopt while running, otherwise
         // why the simulator halted. Once halted, returns the same StopInfo
@@ -70,6 +75,7 @@ namespace rv::sim {
         const PipelineCounters& counters() const { return counters_; }
         const timing::PipelineState& state() const { return state_; }
         const PipelineConfig& config() const { return config_; }
+        const predict::BranchPredictor& predictor() const { return *predictor_; }
 
     private:
         std::optional<StopInfo> write_back(const timing::MemWb& retiring);
@@ -77,6 +83,7 @@ namespace rv::sim {
 
         mem::Memory& memory_;
         PipelineConfig config_;
+        std::unique_ptr<predict::BranchPredictor> predictor_;
         arch::RegisterFile registers_;
         timing::PipelineState state_;
         uint32_t pc_;
