@@ -1,107 +1,13 @@
 #include "rv/sim/functional_sim.hpp"
 
-#include <cstddef>
-#include <cstdio>
-#include <stdexcept>
-#include <string>
-
 #include "rv/arch/execute.hpp"
 #include "rv/isa/decoder.hpp"
+#include "rv/sim/environment.hpp"
+#include "rv/sim/memory_access.hpp"
 
 namespace rv::sim {
     namespace {
         constexpr uint32_t SP = 2;
-        constexpr uint32_t A0 = 10;
-        constexpr uint32_t A7 = 17;
-        constexpr uint32_t SYSCALL_EXIT = 93;
-
-        // The psABI requires a 16-byte aligned stack. For a full 4 GiB memory
-        // the top (2^32) wraps to 0, which still works: the first push
-        // pre-decrements sp to 0xFFFFFFF0.
-        uint32_t initial_stack_pointer(const std::size_t memory_size) {
-            return static_cast<uint32_t>(memory_size & ~std::size_t{15});
-        }
-
-        // An invalid width is a simulator bug, not a guest fault: it throws
-        // std::logic_error (never MemoryFault, so step() does not report it as
-        // a guest stop) and stays active in Release builds, unlike assert.
-        [[noreturn]] void throw_invalid_width(const char* operation,
-                                              const arch::AccessWidth width) {
-            throw std::logic_error(std::string(operation) + ": invalid AccessWidth " +
-                                   std::to_string(static_cast<unsigned>(width)));
-        }
-
-        // The switches stay default-less so -Wswitch flags any new AccessWidth.
-        uint32_t perform_load(const mem::Memory& memory, const arch::MemoryOp& load) {
-            switch (load.width) {
-                case arch::AccessWidth::Byte: return memory.load8(load.address);
-                case arch::AccessWidth::Half: return memory.load16(load.address);
-                case arch::AccessWidth::Word: return memory.load32(load.address);
-            }
-            throw_invalid_width("perform_load", load.width);
-        }
-
-        void perform_store(mem::Memory& memory, const arch::MemoryOp& store) {
-            switch (store.width) {
-                case arch::AccessWidth::Byte:
-                    memory.store8(store.address, static_cast<uint8_t>(store.store_value));
-                    return;
-                case arch::AccessWidth::Half:
-                    memory.store16(store.address, static_cast<uint16_t>(store.store_value));
-                    return;
-                case arch::AccessWidth::Word:
-                    memory.store32(store.address, store.store_value);
-                    return;
-            }
-            throw_invalid_width("perform_store", store.width);
-        }
-
-        // System call handling belongs to the execution environment,
-        // independent of instruction semantics.
-        StopInfo stop_for_trap(const isa::DecodedInstr& instr, const arch::ExecResult& result,
-                               const arch::RegisterFile& registers) {
-            StopInfo stop;
-            stop.pc = instr.pc;
-            stop.raw_instruction = instr.raw;
-            switch (result.trap) {
-                case arch::Trap::Ecall:
-                    if (registers.read(A7) == SYSCALL_EXIT) {
-                        stop.reason = StopReason::Exit;
-                        stop.exit_code = registers.read(A0);
-                    } else {
-                        stop.reason = StopReason::UnknownSyscall;
-                        stop.trap_value = registers.read(A7);
-                    }
-                    break;
-                case arch::Trap::Ebreak:
-                    stop.reason = StopReason::Breakpoint;
-                    break;
-                case arch::Trap::IllegalInstruction:
-                    stop.reason = StopReason::IllegalInstruction;
-                    break;
-                case arch::Trap::MisalignedTarget:
-                    stop.reason = StopReason::MisalignedTarget;
-                    stop.trap_value = result.next_pc;
-                    break;
-                case arch::Trap::None:
-                    break;
-            }
-            return stop;
-        }
-
-        StopInfo stop_for_fault(const StopReason reason, const uint32_t pc,
-                                const uint32_t raw_instruction, const mem::MemoryFault& fault) {
-            StopInfo stop;
-            stop.reason = reason;
-            stop.pc = pc;
-            stop.raw_instruction = raw_instruction;
-            stop.memory_fault = fault;
-            return stop;
-        }
-
-        std::string fault_detail(const StopInfo& stop) {
-            return stop.memory_fault ? std::string(": ") + stop.memory_fault->what() : "";
-        }
     }
 
     FunctionalSim::FunctionalSim(mem::Memory& memory, const uint32_t entry_pc)
@@ -175,50 +81,5 @@ namespace rv::sim {
     StopInfo FunctionalSim::halt(const StopInfo& stop) {
         halted_ = stop;
         return stop;
-    }
-
-    std::string describe(const StopInfo& stop) {
-        char message[128] = "";
-        switch (stop.reason) {
-            case StopReason::Exit:
-                std::snprintf(message, sizeof(message), "exited with code %u",
-                              static_cast<unsigned>(stop.exit_code));
-                break;
-            case StopReason::Breakpoint:
-                std::snprintf(message, sizeof(message), "breakpoint at pc 0x%08x",
-                              static_cast<unsigned>(stop.pc));
-                break;
-            case StopReason::IllegalInstruction:
-                std::snprintf(message, sizeof(message), "illegal instruction 0x%08x at pc 0x%08x",
-                              static_cast<unsigned>(stop.raw_instruction),
-                              static_cast<unsigned>(stop.pc));
-                break;
-            case StopReason::MisalignedTarget:
-                std::snprintf(message, sizeof(message),
-                              "misaligned jump target 0x%08x at pc 0x%08x",
-                              static_cast<unsigned>(stop.trap_value),
-                              static_cast<unsigned>(stop.pc));
-                break;
-            case StopReason::FetchFault:
-                std::snprintf(message, sizeof(message), "instruction fetch fault at pc 0x%08x",
-                              static_cast<unsigned>(stop.pc));
-                break;
-            case StopReason::MemoryFault:
-                std::snprintf(message, sizeof(message),
-                              "memory fault at pc 0x%08x (instruction 0x%08x)",
-                              static_cast<unsigned>(stop.pc),
-                              static_cast<unsigned>(stop.raw_instruction));
-                break;
-            case StopReason::UnknownSyscall:
-                std::snprintf(message, sizeof(message), "unknown syscall %u at pc 0x%08x",
-                              static_cast<unsigned>(stop.trap_value),
-                              static_cast<unsigned>(stop.pc));
-                break;
-            case StopReason::InstructionLimit:
-                std::snprintf(message, sizeof(message), "instruction limit reached at pc 0x%08x",
-                              static_cast<unsigned>(stop.pc));
-                break;
-        }
-        return message + fault_detail(stop);
     }
 }
