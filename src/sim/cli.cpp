@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "rv/io/loader.hpp"
+#include "rv/predict/branch_predictor.hpp"
 #include "rv/sim/pipeline_sim.hpp"
 #include "rv/version.hpp"
 
@@ -23,6 +24,7 @@ namespace rv::sim {
             "options:\n"
             "  --mode MODE             functional or pipeline (default: functional)\n"
             "  --no-forwarding         pipeline without operand forwarding (the baseline)\n"
+            "  --predictor NAME        pipeline branch predictor: bht or not-taken (default: bht)\n"
             "  --max-instructions N    instruction limit (default: 100000000)\n"
             "  --memory-size BYTES     guest memory size, at most 4 GiB (default: 1048576)\n"
             "  --help                  print this help\n"
@@ -40,6 +42,18 @@ namespace rv::sim {
             char text[32];
             std::snprintf(text, sizeof(text), "%.2f",
                           static_cast<double>(cycles) / static_cast<double>(instructions_retired));
+            return text;
+        }
+
+        // Next-PC prediction accuracy over retired instructions of one kind.
+        std::string format_accuracy(const uint64_t predicted, const uint64_t mispredicted) {
+            if (predicted == 0) {
+                return "N/A";
+            }
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.2f%%",
+                          100.0 * static_cast<double>(predicted - mispredicted) /
+                              static_cast<double>(predicted));
             return text;
         }
 
@@ -86,6 +100,7 @@ namespace rv::sim {
 
     CliOptions parse_cli(const std::vector<std::string>& arguments) {
         CliOptions options;
+        bool predictor_given = false;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             const std::string& argument = arguments[index];
             const auto next_value = [&]() -> const std::string& {
@@ -110,6 +125,12 @@ namespace rv::sim {
                 }
             } else if (argument == "--no-forwarding") {
                 options.forwarding = false;
+            } else if (argument == "--predictor") {
+                options.predictor = next_value();
+                if (options.predictor != "bht" && options.predictor != "not-taken") {
+                    throw UsageError("--predictor: unknown predictor '" + options.predictor + "'");
+                }
+                predictor_given = true;
             } else if (argument == "--max-instructions") {
                 options.max_instructions = parse_positive_number(argument, next_value());
             } else if (argument == "--memory-size") {
@@ -132,6 +153,9 @@ namespace rv::sim {
         }
         if (!options.forwarding && options.mode != Mode::Pipeline) {
             throw UsageError("--no-forwarding requires --mode pipeline");
+        }
+        if (predictor_given && options.mode != Mode::Pipeline) {
+            throw UsageError("--predictor requires --mode pipeline");
         }
         return options;
     }
@@ -167,11 +191,19 @@ namespace rv::sim {
         if (options.mode == Mode::Pipeline) {
             PipelineConfig config;
             config.forwarding = options.forwarding;
-            PipelineSim sim(memory, program.entry_pc, config);
+            PipelineSim sim(memory, program.entry_pc, config,
+                            predict::make_predictor(options.predictor));
             stop = sim.run(options.max_instructions);
+            const PipelineCounters& counters = sim.counters();
             err << describe(stop) << "; " << sim.instructions_retired()
-                << " instructions retired; " << sim.counters().cycles << " cycles, CPI "
-                << format_cpi(sim.counters().cycles, sim.instructions_retired()) << "\n";
+                << " instructions retired; " << counters.cycles << " cycles, CPI "
+                << format_cpi(counters.cycles, sim.instructions_retired()) << "; branches "
+                << counters.branches << ", mispredicted " << counters.branch_mispredictions
+                << " (accuracy "
+                << format_accuracy(counters.branches, counters.branch_mispredictions)
+                << "); jumps " << counters.jumps << ", mispredicted "
+                << counters.jump_mispredictions << " (accuracy "
+                << format_accuracy(counters.jumps, counters.jump_mispredictions) << ")\n";
         } else {
             FunctionalSim sim(memory, program.entry_pc);
             stop = sim.run(options.max_instructions);

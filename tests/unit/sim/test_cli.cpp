@@ -25,6 +25,11 @@ namespace {
     constexpr uint32_t ENCODED_EBREAK = 0x00100073;            // ebreak
     constexpr uint32_t ENCODED_ADDI_X10_X0_21 = 0x01500513;    // addi x10, x0, 21
     constexpr uint32_t ENCODED_ADD_X10_X10_X10 = 0x00a50533;   // add x10, x10, x10
+    constexpr uint32_t ENCODED_ADDI_X1_X0_5 = 0x00500093;      // addi x1, x0, 5
+    constexpr uint32_t ENCODED_ADDI_X2_X0_0 = 0x00000113;      // addi x2, x0, 0
+    constexpr uint32_t ENCODED_ADD_X2_X2_X1 = 0x00110133;      // add x2, x2, x1
+    constexpr uint32_t ENCODED_ADDI_X1_X1_NEG1 = 0xfff08093;   // addi x1, x1, -1
+    constexpr uint32_t ENCODED_BNE_X1_X0_NEG8 = 0xfe009ce3;    // bne x1, x0, -8
     constexpr uint32_t ENCODED_ALL_ONES = 0xffffffff;
 
     // Writes instruction words little-endian to file.
@@ -249,4 +254,33 @@ TEST(CliTest, NoForwardingReproducesTheInterlockBaseline) {
     EXPECT_EQ(baseline.status, 42);
     EXPECT_TRUE(contains(baseline.err, "3 instructions retired; 10 cycles, CPI 3.33"))
         << baseline.err;
+}
+
+TEST(CliTest, PredictorIsAPipelineOption) {
+    EXPECT_EQ(parse_cli({"--mode", "pipeline", "p.bin"}).predictor, "bht");
+    EXPECT_EQ(parse_cli({"--mode", "pipeline", "--predictor", "not-taken", "p.bin"}).predictor,
+              "not-taken");
+    EXPECT_TRUE(capture_usage_error({"--mode", "pipeline", "--predictor", "gshare", "p.bin"})
+                    .has_value());
+    const auto functional = capture_usage_error({"--predictor", "bht", "p.bin"});
+    ASSERT_TRUE(functional.has_value());
+    EXPECT_TRUE(contains(functional->what(), "--mode pipeline")) << functional->what();
+}
+
+TEST(CliTest, PipelineModeReportsBranchAndJumpAccuracy) {
+    // A five-iteration countdown loop ending in ebreak (exit status 1).
+    const TempFile program;
+    write_program(program, {ENCODED_ADDI_X1_X0_5, ENCODED_ADDI_X2_X0_0, ENCODED_ADD_X2_X2_X1,
+                            ENCODED_ADDI_X1_X1_NEG1, ENCODED_BNE_X1_X0_NEG8, ENCODED_EBREAK});
+    const CliRun bht = run({"--mode", "pipeline", program.path()});
+    EXPECT_EQ(bht.status, 1);
+    EXPECT_TRUE(contains(bht.err, "26 cycles, CPI 1.53; branches 5, mispredicted 2 "
+                                  "(accuracy 60.00%); jumps 0, mispredicted 0 (accuracy N/A)"))
+        << bht.err;
+
+    const CliRun not_taken =
+        run({"--mode", "pipeline", "--predictor", "not-taken", program.path()});
+    EXPECT_TRUE(contains(not_taken.err, "30 cycles, CPI 1.76; branches 5, mispredicted 4 "
+                                        "(accuracy 20.00%)"))
+        << not_taken.err;
 }

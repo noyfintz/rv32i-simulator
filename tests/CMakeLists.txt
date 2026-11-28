@@ -52,3 +52,7 @@ set_tests_properties(cli_runs_sum_loop_in_pipeline_mode PROPERTIES TIMEOUT 60)
 add_test(NAME cli_runs_sum_loop_without_forwarding
          COMMAND rv32i_simulator --mode pipeline --no-forwarding "${RV_BENCHMARK_DIR}/sum_loop.bin")
 set_tests_properties(cli_runs_sum_loop_without_forwarding PROPERTIES TIMEOUT 60)
+add_test(NAME cli_runs_sum_loop_with_not_taken_predictor
+         COMMAND rv32i_simulator --mode pipeline --predictor not-taken
+                 "${RV_BENCHMARK_DIR}/sum_loop.bin")
+set_tests_properties(cli_runs_sum_loop_with_not_taken_predictor PROPERTIES TIMEOUT 60)
