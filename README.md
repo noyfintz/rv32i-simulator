@@ -7,9 +7,8 @@ processor architecture.
 
 The end goal is a cycle-accurate five-stage pipeline (IF, ID, EX, MEM, WB)
 with forwarding, hazard detection and branch prediction, checked against a
-simple instruction-level simulator. The instruction-level simulator and the
-pipeline with forwarding and hazard detection are complete; **branch
-prediction is the next milestone.** See the [roadmap](#roadmap).
+simple instruction-level simulator. All of these are implemented; see the
+[roadmap](#roadmap) for what is left.
 
 ## Motivation
 
@@ -40,11 +39,12 @@ the correctness of the pipeline.
 - **Five-stage pipeline** (IF, ID, EX, MEM, WB), in order and cycle by cycle,
   with [operand forwarding](#forwarding) and a one-cycle load-use stall.
   Forwarding can be turned off (`--no-forwarding`), in which case a dependent
-  instruction waits in ID until its producer writes back. Fetch assumes the
-  next instruction is at pc + 4; each redirect costs two cycles (the redirect
-  penalty). The pipeline counts
-  cycles, stall cycles and flushes, and stops on exactly the same instruction
-  with the same state as the functional simulator.
+  instruction waits in ID until its producer writes back. Fetch follows a
+  [branch predictor](#branch-prediction) (a 2-bit BHT with a BTB, or static
+  not-taken); each misprediction costs two cycles (the redirect penalty). The
+  pipeline counts cycles, stalls, redirects and retired branch and jump
+  predictions, and stops on exactly the same instruction with the same state
+  as the functional simulator.
 - **Differential test** that runs both simulators side by side and compares
   registers, PC and retired count after every instruction, plus memory and
   the stop details.
@@ -79,6 +79,7 @@ the correctness of the pipeline.
 | `sim::FunctionalSim` | Fetch, decode, execute and commit one instruction at a time; turns traps and faults into a `StopInfo`. |
 | `timing` pipeline registers | IF/ID, ID/EX, EX/MEM and MEM/WB; an invalid entry is a bubble. |
 | `timing` hazard unit | Stateless functions that choose each EX operand's forwarding source and decide stalls in ID. |
+| `predict` branch predictors | `BranchPredictor` interface; `NotTakenPredictor` and `BhtPredictor` (BHT + BTB); injected into the pipeline. |
 | `sim::PipelineSim` | The five-stage pipeline, using the same decoder, `execute()` and memory helpers as the functional simulator. |
 | `io` loader, `sim` CLI | Load a flat binary at address 0 and run it from the command line. |
 
@@ -87,14 +88,14 @@ the correctness of the pipeline.
 ```
          IF ---IF/ID---> ID ---ID/EX---> EX ---EX/MEM---> MEM ---MEM/WB---> WB
      fetch at         decode,         execute(),       loads            register write,
-     fetch_pc         read registers, resolve next PC  (Memory)         stores, retire,
-     (pc + 4)         stall on load-                                    stops
-                      use hazards       ^      ^
+     fetch_pc;        read registers, resolve next PC, (Memory)         stores, retire,
+     next fetch =     stall on load-  train predictor                   stops,
+     prediction       use hazards       ^      ^                         statistics
        ^                                |      |
        |                                |      +-- MEM/WB -> EX (producer in WB, incl. load data)
        |                                +--------- EX/MEM -> EX (producer in MEM, not a load)
        |                                  |
-       +------------- redirect -----------+   next PC != pc + 4: squash ID and IF
+       +------------- redirect -----------+   next PC != predicted: squash ID and IF
 ```
 
 Each cycle computes the next pipeline registers from the current ones,
@@ -139,14 +140,60 @@ consumer is in ID needs no stall.
   cycle.
 - Forwarding into ID. It isn't needed, because branches resolve in EX.
 
-**Redirect penalty.** Fetch assumes the next instruction is at pc + 4. A
-redirect happens when an instruction resolves a different next PC in EX: a
-taken branch to any other address, a JAL or a JALR. The two younger
-instructions (in ID and being fetched) are squashed, so each redirect costs
-two cycles. A taken branch to pc + 4 does not redirect and costs nothing.
+**Redirect penalty.** IF fetches from the predicted next PC. A redirect
+happens when an instruction resolves a different next PC in EX than the one
+predicted for it. The two younger instructions (in ID and being fetched) are
+squashed, so each redirect costs two cycles. A correctly predicted taken
+branch or jump costs nothing.
 
 With `--no-forwarding` the pipeline uses no forwarding paths: an instruction
 waits in ID until its producer has written back, up to two stall cycles.
+
+### Branch prediction
+
+IF knows only the PC of the instruction it fetches, so the predictor works
+from the PC alone and returns the next fetch address. Two predictors are
+available (`--predictor`):
+
+- **`not-taken`**: always pc + 4. Every jump or taken branch whose target is not
+  pc + 4 is a misprediction. This is the earlier baseline.
+- **`bht`** (default): a branch history table for direction and a branch
+  target buffer for targets.
+
+| Structure | Entries | Index | Contents | Initial state |
+|---|---|---|---|---|
+| BHT | 256 two-bit saturating counters | `(pc >> 2) mod 256` | 0 strongly not taken … 3 strongly taken; taken if ≥ 2 | 1, weakly not taken |
+| BTB | 64, direct-mapped | `(pc >> 2) mod 64` | valid bit, full-PC tag, target, kind (branch, JAL or JALR) | all invalid |
+
+Sizes are constructor parameters (powers of two); the CLI uses the defaults.
+
+Prediction for the instruction at `pc`:
+
+1. BTB miss (no valid entry with tag `pc`): predict pc + 4. This covers every
+   non-control instruction, because only taken control instructions are ever
+   inserted.
+2. BTB hit on a JAL or JALR: predict the stored target.
+3. BTB hit on a conditional branch: predict the stored target if the BHT
+   counter is ≥ 2, otherwise pc + 4.
+
+Training happens in EX, when a control instruction resolves without a trap
+(a trapping one never retires, so it does not train the predictor). A
+conditional branch moves its counter up if taken and down if not, saturating
+at 0 and 3. A taken branch or jump writes its BTB entry, replacing whatever
+was in that slot. EX is evaluated before IF in each cycle, so a prediction in
+the same cycle already sees the update.
+
+**Aliasing.** The BHT is untagged: branches whose `pc >> 2` matches in the low
+8 bits share one counter and can disturb each other. The BTB stores the full
+PC as its tag, so an entry never matches a different instruction; a conflict
+only evicts the older entry.
+
+**Limitations.** JALR is predicted with its last target; there is no return
+address stack, so a function returning to different callers mispredicts.
+There is no global or per-branch history: a 2-bit counter predicts the
+majority direction of each branch, which does poorly on alternating
+patterns. A wrong prediction never affects results, only cycles; the
+differential test checks all four combinations of forwarding and predictor.
 
 Design decisions:
 
@@ -204,18 +251,19 @@ instruction limit reached at pc 0x0000004c; 1000 instructions retired
 ```
 
 With `--mode pipeline` the same program runs on the pipeline, which also
-reports cycles and CPI. `--no-forwarding` turns forwarding off:
+reports cycles, CPI and prediction statistics. `--no-forwarding` and
+`--predictor not-taken` select the simpler configurations:
 
 ```console
 $ ./build/rv32i_simulator --mode pipeline benchmarks/binaries/fibonacci.bin
-exited with code 0; 247587 instructions retired; 308102 cycles, CPI 1.24
-$ ./build/rv32i_simulator --mode pipeline --no-forwarding benchmarks/binaries/fibonacci.bin
-exited with code 0; 247587 instructions retired; 384736 cycles, CPI 1.55
+exited with code 0; 247587 instructions retired; 269492 cycles, CPI 1.09; branches 21891, mispredicted 10944 (accuracy 50.01%); jumps 21894, mispredicted 6 (accuracy 99.97%)
+$ ./build/rv32i_simulator --mode pipeline --no-forwarding --predictor not-taken benchmarks/binaries/fibonacci.bin
+exited with code 0; 247587 instructions retired; 384736 cycles, CPI 1.55; branches 21891, mispredicted 8361 (accuracy 61.81%); jumps 21894, mispredicted 21894 (accuracy 0.00%)
 ```
 
-Options: `--mode functional|pipeline`, `--no-forwarding` (pipeline only),
-`--max-instructions N`, `--memory-size BYTES` (default 1 MiB), `--help` and
-`--version`.
+Options: `--mode functional|pipeline`, and for the pipeline only
+`--no-forwarding` and `--predictor bht|not-taken`; `--max-instructions N`,
+`--memory-size BYTES` (default 1 MiB), `--help` and `--version`.
 
 ### Your own program
 
@@ -253,11 +301,12 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 217 tests: unit tests for each component (including the hazard
-unit), cycle-exact pipeline tests with and without forwarding (fill, stalls,
-forwarding paths, flushes, faults, split and resumed runs), the differential
-test in both configurations, end-to-end runs of the three programs, and four
-smoke tests of the executable. The instruction encodings used by the `execute()`,
+There are 260 tests: unit tests for each component (including the hazard
+unit and both predictors), cycle-exact pipeline tests with and without
+forwarding and with each predictor (fill, stalls, forwarding paths,
+mispredictions, faults, split and resumed runs), the differential test in all
+four configurations, end-to-end runs of the three programs, and five smoke
+tests of the executable. The instruction encodings used by the `execute()`,
 simulator and CLI tests are generated with `llvm-mc` rather than written by
 hand; their assembly sources sit next to the tests (`tests/unit/arch/*.s`,
 `tests/unit/sim/*.s`, `tests/support/*.s`).
@@ -278,20 +327,41 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 | `fibonacci` | naive recursive `fibonacci(20)` | 247,587 |
 | `bubble_sort` | sorts 64 pseudo-random words | 19,502 |
 
-Pipeline cycles with and without forwarding (same executable, same binaries):
+Pipeline cycles (CPI) in the four configurations, from the same executable
+and binaries:
 
-| Program | `--no-forwarding` cycles (CPI) | forwarding cycles (CPI) | cycles saved |
-|---|---|---|---|
-| `sum_loop` | 7,034 (2.33) | 5,021 (1.67) | 28.6% |
-| `fibonacci` | 384,736 (1.55) | 308,102 (1.24) | 19.9% |
-| `bubble_sort` | 34,883 (1.79) | 24,454 (1.25) | 29.9% |
+| Program | no forwarding, not-taken | no forwarding, BHT | forwarding, not-taken | forwarding, BHT |
+|---|---|---|---|---|
+| `sum_loop` | 7,034 (2.33) | 5,040 (1.67) | 5,021 (1.67) | 3,027 (1.00) |
+| `fibonacci` | 384,736 (1.55) | 346,126 (1.40) | 308,102 (1.24) | 269,492 (1.09) |
+| `bubble_sort` | 34,883 (1.79) | 33,187 (1.70) | 24,454 (1.25) | 22,046 (1.13) |
+
+Next-PC prediction accuracy, the share of retired branches (or jumps) whose
+predicted next PC was correct (the same with and without forwarding):
+
+| Program | branches | not-taken | BHT | jumps | not-taken | BHT |
+|---|---|---|---|---|---|---|
+| `sum_loop` | 1,001 | 0.20% | 99.80% | 2 | 0.00% | 0.00% |
+| `fibonacci` | 21,891 | 61.81% | 50.01% | 21,894 | 0.00% | 99.97% |
+| `bubble_sort` | 4,285 | 62.29% | 82.82% | 329 | 0.00% | 98.48% |
+
+The BHT gains most on loops, where a branch goes the same way many times in a
+row, and on jumps, which the BTB learns after one execution. On `fibonacci`
+its conditional branches do worse than not-taken: their direction changes
+too often for a 2-bit counter, which once saturated needs two mispredictions
+to change its prediction. It still wins overall because the recursive call's JALR return almost
+always goes to the same address.
 
 To reproduce:
 
 ```sh
 for program in sum_loop fibonacci bubble_sort; do
-  ./build/rv32i_simulator --mode pipeline benchmarks/binaries/$program.bin
-  ./build/rv32i_simulator --mode pipeline --no-forwarding benchmarks/binaries/$program.bin
+  for forwarding in "" --no-forwarding; do
+    for predictor in not-taken bht; do
+      ./build/rv32i_simulator --mode pipeline $forwarding --predictor $predictor \
+          benchmarks/binaries/$program.bin
+    done
+  done
 done
 ```
 
@@ -306,7 +376,9 @@ instruction because of a data hazard. That is not always the number of extra
 cycles: an instruction behind the stopping instruction can stall in ID in the
 last cycles, which is counted even though it never retires and delays nothing.
 This happens for `sum_loop` and `fibonacci` without forwarding, where one such
-stall cycle is counted behind the exiting `ECALL`.
+stall cycle is counted behind the exiting `ECALL`. Likewise, `flushes` counts
+redirects in EX, which can include one by an instruction that never retires;
+the branch and jump statistics count retired instructions only, in WB.
 
 Each program checks its own result and exits with 0 on success. They are
 written in C (`benchmarks/programs/`) and compiled for plain RV32I, so they
@@ -328,17 +400,18 @@ Done:
 - Differential test against the functional simulator
 - Forwarding from EX/MEM and MEM/WB with a one-cycle load-use stall,
   switchable with `--no-forwarding`; differential test in both configurations
+- Branch prediction: static not-taken and a 2-bit BHT with a direct-mapped
+  BTB, selectable with `--predictor`; differential test in all four
+  configurations; CPI and accuracy results above
 
 Next:
 
-- Branch prediction: the current not-taken policy as the baseline, then a
-  2-bit BHT with a BTB
-- CPI, stall and prediction-accuracy results for the test programs
+- An architecture document with a pipeline diagram, and a first tagged release
 
 ## Repository layout
 
 ```
-include/rv/   public headers, one directory per namespace (isa, arch, mem, sim, io, timing)
+include/rv/   public headers, one directory per namespace (isa, arch, mem, sim, io, timing, predict)
 src/          implementation, mirroring include/rv/
 apps/rvsim/   main.cpp for the command-line driver
 tests/        GoogleTest unit and integration tests
