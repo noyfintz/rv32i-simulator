@@ -8,7 +8,7 @@ namespace rv::isa {
 
     // All RV32I base instructions + sentinel for invalid opcodes
     enum class Op : uint8_t {
-        LUI, AUIPC,  // AUIPC: rd = PC + (imm << 12)
+        LUI, AUIPC,  // AUIPC: rd = PC + imm (imm is already shifted: low 12 bits zero)
         JAL, JALR,
         BEQ, BNE, BLT, BGE, BLTU, BGEU,
         LB, LH, LW, LBU, LHU,

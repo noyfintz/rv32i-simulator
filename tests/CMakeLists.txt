@@ -23,4 +23,6 @@ endfunction()
 
 rv_add_test(test_decoder unit/isa/test_decoder.cpp)
 rv_add_test(test_register_file unit/arch/test_register_file.cpp)
+rv_add_test(test_extend_load unit/arch/test_extend_load.cpp)
+rv_add_test(test_execute unit/arch/test_execute.cpp)
 rv_add_test(test_memory unit/mem/test_memory.cpp)
