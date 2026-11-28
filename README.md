@@ -7,8 +7,9 @@ processor architecture.
 
 The end goal is a cycle-accurate five-stage pipeline (IF, ID, EX, MEM, WB)
 with forwarding, hazard detection and branch prediction, checked against a
-simple instruction-level simulator. **The instruction-level simulator is done;
-the pipeline is not written yet.** See the [roadmap](#roadmap).
+simple instruction-level simulator. The instruction-level simulator is
+complete; **the five-stage pipeline is the next milestone.** See the
+[roadmap](#roadmap).
 
 ## Motivation
 
@@ -28,9 +29,9 @@ into a reference model for the pipeline.
 - **Decoder** for the 40 RV32I base instructions, including `FENCE`, `ECALL`
   and `EBREAK`. Anything else (RV32M, CSR instructions, invalid fields)
   decodes to a single illegal-instruction record.
-- **`execute()`**: a pure function from a decoded instruction and two operand
-  values to a description of the instruction's effects. It never touches
-  registers or memory.
+- **`execute()`**: a pure function from a decoded instruction (which carries
+  its PC) and the two source-register values to a description of the
+  instruction's effects. It never touches registers or memory.
 - **Architectural state**: 32 registers with `x0` hardwired to zero, and a
   flat little-endian memory that requires naturally aligned accesses and
   reports out-of-bounds or misaligned accesses as faults.
@@ -62,7 +63,7 @@ into a reference model for the pipeline.
 | Component | Responsibility |
 |---|---|
 | `isa::Decoder` | Raw 32-bit word to `DecodedInstr` (operation, register indices, sign-extended immediate). |
-| `arch::execute()` | Instruction semantics. Returns an `ExecResult`: the rd value, a memory-access description, the next PC, whether a branch was taken, and any trap. |
+| `arch::execute()` | Instruction semantics. Takes the decoded instruction, including its PC, and the rs1/rs2 values; returns an `ExecResult`: the rd value, a memory-access description, the next PC, whether a branch was taken, and any trap. |
 | `arch::RegisterFile` | 32 registers; writes to `x0` are dropped here and nowhere else. |
 | `mem::Memory` | Byte-addressable memory; validates every access before changing anything. |
 | `sim::FunctionalSim` | Fetch, decode, execute and commit one instruction at a time; turns traps and faults into a `StopInfo`. |
@@ -72,12 +73,12 @@ A few design decisions the pipeline will depend on:
 
 - **Computing is separate from committing.** `execute()` only describes what
   an instruction would do. The functional simulator commits immediately; the
-  pipeline will commit in WB. Forwarding then means reading a result before it
-  is committed, and squashing a wrong-path instruction means never committing
-  it.
+  pipeline will commit later, once an instruction can no longer be squashed
+  or trap. Forwarding then means reading a result before it is committed, and
+  squashing a wrong-path instruction means never committing it.
 - **Traps are precise.** A trapping or faulting instruction does not retire
-  and changes no registers, memory or PC, and nothing after it runs. The
-  pipeline has to reproduce exactly this state.
+  and changes no registers, memory or PC, and no younger instruction commits
+  any effect. The pipeline has to reproduce exactly this state.
 - **`arch` knows nothing about time.** Cycles, latches and hazards will live
   in a separate namespace, so the instruction semantics are shared rather than
   reimplemented.
@@ -122,9 +123,13 @@ Options: `--max-instructions N`, `--memory-size BYTES` (default 1 MiB),
 
 ### Your own program
 
-Programs need a `_start` symbol at address 0 and exit with `ECALL` (`a7 = 93`,
-exit code in `a0`). With LLVM's `clang`, `ld.lld` and `llvm-objcopy`
-(for example Homebrew `llvm` and `lld`):
+A raw binary carries no symbols or entry point; the simulator starts at
+address 0, so the first instruction must be at offset 0. `benchmarks/link.ld`
+arranges that by placing code at address 0 with the `.text.start` section
+first. `_start` is only the ELF entry symbol, a linker convention that is lost
+in the conversion to a raw binary. Programs exit with `ECALL` (`a7 = 93`, exit
+code in `a0`). With LLVM's `clang`, `ld.lld` and `llvm-objcopy` (for example
+Homebrew `llvm` and `lld`):
 
 ```asm
 # add.S
@@ -181,9 +186,6 @@ and CI do not need a RISC-V toolchain; `benchmarks/build.sh` rebuilds them
 (set `LLVM_BIN` and `LLD_BIN` if LLVM is not in the Homebrew location), and
 `benchmarks/binaries/TOOLCHAIN.txt` records the compiler version used.
 
-Instruction counts will become more interesting once the pipeline can report
-cycles and CPI for the same programs.
-
 ## Roadmap
 
 Done:
@@ -201,9 +203,6 @@ Next:
   under both simulators
 - Branch prediction: static not-taken baseline, then a 2-bit BHT with a BTB
 - CPI, stall and prediction-accuracy results for the test programs
-
-Later, not started: ELF loading, the official `riscv-tests` suite (needs ELF
-and CSR support), caches, the M extension.
 
 ## Repository layout
 
