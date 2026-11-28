@@ -1,0 +1,3 @@
+Benchmark binaries were built by benchmarks/build.sh with:
+Homebrew clang version 23.1.6
+Homebrew LLD 23.1.6 (compatible with GNU linkers)
