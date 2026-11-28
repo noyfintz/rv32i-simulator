@@ -13,16 +13,15 @@ complete; **the five-stage pipeline is the next milestone.** See the
 
 ## Motivation
 
-Pipelining is easy to draw and easy to get subtly wrong: a missed forwarding
-path or a store that commits on the wrong side of a branch still produces
-plausible-looking output. I wanted to build one and be able to show it is
-correct.
+After studying computer architecture during my Computer Science degree,
+I wanted to get a better understanding of how processors work by building a simulator
+from scratch.
 
-The plan is to write each instruction's semantics exactly once, as a pure
-function, and run it from two drivers: a functional simulator that executes
-one instruction at a time, and the pipeline. Running the same programs on both
-and comparing the final registers and memory turns the functional simulator
-into a reference model for the pipeline.
+I am particularly interested in how pipelining, data forwarding, hazard handling,
+and branch prediction affect processor performance.
+
+I started with a functional simulator to use as a reference model for checking
+the correctness of the pipeline.
 
 ## What works today
 
