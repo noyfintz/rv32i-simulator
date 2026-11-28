@@ -253,7 +253,7 @@ ELF files are rejected with a hint to convert them with `llvm-objcopy`.
 ctest --test-dir build --output-on-failure
 ```
 
-There are 216 tests: unit tests for each component (including the hazard
+There are 217 tests: unit tests for each component (including the hazard
 unit), cycle-exact pipeline tests with and without forwarding (fill, stalls,
 forwarding paths, flushes, faults, split and resumed runs), the differential
 test in both configurations, end-to-end runs of the three programs, and four
@@ -298,8 +298,15 @@ done
 Cycles beyond one per retired instruction come from: the four cycles it takes
 to fill the pipeline; the stopping instruction (here the exiting `ECALL`),
 which goes through all five stages and takes one more cycle but does not
-retire; stall cycles; and the two-cycle redirect penalty. With forwarding the
-stalls are load-use stalls only.
+retire; data-hazard stalls; and the two-cycle redirect penalty. With
+forwarding the stalls are load-use stalls only.
+
+The pipeline's `stall_cycles` counter counts cycles in which ID held an
+instruction because of a data hazard. That is not always the number of extra
+cycles: an instruction behind the stopping instruction can stall in ID in the
+last cycles, which is counted even though it never retires and delays nothing.
+This happens for `sum_loop` and `fibonacci` without forwarding, where one such
+stall cycle is counted behind the exiting `ECALL`.
 
 Each program checks its own result and exits with 0 on success. They are
 written in C (`benchmarks/programs/`) and compiled for plain RV32I, so they

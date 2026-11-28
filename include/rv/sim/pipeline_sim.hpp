@@ -18,7 +18,11 @@ namespace rv::sim {
 
     struct PipelineCounters {
         uint64_t cycles = 0;
-        uint64_t stall_cycles = 0;  // cycles in which ID held its instruction
+        // Cycles in which ID held its instruction because of a data hazard. This
+        // includes an instruction that never retires because an older one stops
+        // the run, so it is not necessarily the number of extra cycles the
+        // program took.
+        uint64_t stall_cycles = 0;
         uint64_t flushes = 0;       // fetch redirects (each squashes up to two instructions)
     };
 
